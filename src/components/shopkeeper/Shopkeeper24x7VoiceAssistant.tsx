@@ -17,8 +17,12 @@ import {
   X,
   Play,
   RotateCw,
+  Bot,
+  MessageSquare,
+  TrendingUp,
 } from 'lucide-react';
 import { storage } from '../../services/storageService';
+import { aiService } from '../../services/aiService';
 import { Order, OrderStatus } from '../../types';
 import { useLanguage, Language } from '../../context/LanguageContext';
 
@@ -129,10 +133,16 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
   const [isListening, setIsListening] = useState(false);
   const [isVoiceActive, setIsVoiceActive] = useState(true);
   const [isSoundMuted, setIsSoundMuted] = useState(false);
+  const [micPermissionNeeded, setMicPermissionNeeded] = useState(false);
   const [interimTranscript, setInterimTranscript] = useState('');
-  const [assistantStatus, setAssistantStatus] = useState<string>('24/7 AI Voice Monitoring Active');
+  const [assistantStatus, setAssistantStatus] = useState<string>(
+    '● Live 2-Way AI Conversation Active — Speak in Telugu, Hindi or English anytime!'
+  );
   const [lastSpokenText, setLastSpokenText] = useState<string>('');
   const [isDismissedManual, setIsDismissedManual] = useState(false);
+  const [conversationFeed, setConversationFeed] = useState<
+    Array<{ id: string; spoken: string; reply: string; time: string; intent?: string }>
+  >([]);
 
   // Selected Speech recognition language (defaults to Telugu for local Kirana experience)
   const [voiceLang, setVoiceLang] = useState<'te-IN' | 'hi-IN' | 'en-IN'>(() => {
@@ -154,6 +164,7 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
   // Robust references to prevent race conditions on pause/mute
   const isVoiceActiveRef = useRef<boolean>(true);
   const isManuallyPausedRef = useRef<boolean>(false);
+  const externalMicHoldersRef = useRef<Set<string>>(new Set());
 
   // Persist voice language strictly for Voice Engine without altering navbar/sidebar UI language
   const handleSelectVoiceLang = (newLang: 'te-IN' | 'hi-IN' | 'en-IN') => {
@@ -291,8 +302,13 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
 
   // Start continuous speech recognition
   const startListening = () => {
-    // If user has manually paused the mic, or AI is currently speaking, never start listening!
-    if (!isVoiceActiveRef.current || isManuallyPausedRef.current || isSpeakingRef.current) {
+    // If user has manually paused the mic, AI is speaking, or another tab modal holds the mic, never start listening!
+    if (
+      !isVoiceActiveRef.current ||
+      isManuallyPausedRef.current ||
+      isSpeakingRef.current ||
+      externalMicHoldersRef.current.size > 0
+    ) {
       setIsListening(false);
       return;
     }
@@ -318,6 +334,7 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
 
       recognition.onstart = () => {
         isRecognitionRunningRef.current = true;
+        setMicPermissionNeeded(false);
         setIsListening(true);
       };
 
@@ -353,8 +370,10 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
 
       recognition.onerror = (e: any) => {
         if (e.error === 'not-allowed') {
-          isManuallyPausedRef.current = true;
+          setMicPermissionNeeded(true);
           setIsListening(false);
+        } else if (e.error === 'no-speech') {
+          // Keep live 2-way connection active across quiet intervals
         }
         isRecognitionRunningRef.current = false;
       };
@@ -362,15 +381,25 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
       recognition.onend = () => {
         isRecognitionRunningRef.current = false;
         setIsListening(false);
-        // Unbroken 24/7 continuous listening: always restart as long as mic is not manually paused!
-        if (isVoiceActiveRef.current && !isManuallyPausedRef.current && !isSpeakingRef.current) {
+        // Unbroken 24/7 continuous listening: always restart as long as mic is not manually paused or claimed by another tab!
+        if (
+          isVoiceActiveRef.current &&
+          !isManuallyPausedRef.current &&
+          !isSpeakingRef.current &&
+          externalMicHoldersRef.current.size === 0
+        ) {
           setTimeout(() => {
             try {
-              if (isVoiceActiveRef.current && !isManuallyPausedRef.current && !isSpeakingRef.current) {
+              if (
+                isVoiceActiveRef.current &&
+                !isManuallyPausedRef.current &&
+                !isSpeakingRef.current &&
+                externalMicHoldersRef.current.size === 0
+              ) {
                 startListening();
               }
             } catch {}
-          }, 200);
+          }, 150);
         }
       };
 
@@ -382,7 +411,34 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
     }
   };
 
-  // Toggle Mic Button: completely pauses and prevents reactivation
+  // Start / Resume Live 2-Way AI Conversation
+  const handleStartLiveAI = async () => {
+    isVoiceActiveRef.current = true;
+    isManuallyPausedRef.current = false;
+    setIsVoiceActive(true);
+    setMicPermissionNeeded(false);
+
+    try {
+      if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        stream.getTracks().forEach((t) => t.stop());
+        await new Promise((r) => setTimeout(r, 60));
+      }
+    } catch (err) {
+      console.warn('getUserMedia prompt check:', err);
+    }
+
+    setAssistantStatus(
+      voiceLang === 'te-IN'
+        ? '● లైవ్ 2-వే AI సంభాషణ ఆన్ లో ఉంది — మాట్లాడండి...'
+        : voiceLang === 'hi-IN'
+        ? '● लाइव 2-वे AI बातचीत सक्रिय है — बोलिए...'
+        : '● Live 2-Way AI Conversation Active — Speak anytime...'
+    );
+    startListening();
+  };
+
+  // Toggle Mic Button: pause or resume live conversation
   const handleToggleMic = () => {
     if (isListening || isVoiceActive) {
       isVoiceActiveRef.current = false;
@@ -393,15 +449,26 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
         window.speechSynthesis.cancel();
       }
       isSpeakingRef.current = false;
-      setAssistantStatus('Microphone paused manually (Mic Off)');
+      setAssistantStatus('Microphone paused (Tap Start Live AI to connect)');
     } else {
-      isVoiceActiveRef.current = true;
-      isManuallyPausedRef.current = false;
-      setIsVoiceActive(true);
-      setAssistantStatus('24/7 AI Voice Monitoring Active');
-      startListening();
+      handleStartLiveAI();
     }
   };
+
+  // Auto-start continuous 2-way listening on mount
+  useEffect(() => {
+    let active = true;
+    const timer = setTimeout(() => {
+      if (active && isVoiceActiveRef.current && !isManuallyPausedRef.current) {
+        startListening();
+      }
+    }, 350);
+
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, []);
 
   // Subscribe to storage orders
   useEffect(() => {
@@ -466,9 +533,37 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
     return () => unsub();
   }, [shop.id, voiceLang]);
 
-  // Clean up timers & speech on unmount
+  // Coordinate cross-tab microphone ownership & clean up timers/speech on unmount
   useEffect(() => {
+    let channel: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        channel = new BroadcastChannel('impulx_voice_coordinator');
+        channel.onmessage = (event) => {
+          const data = event?.data;
+          if (!data || !data.owner) return;
+          if (data.type === 'CLAIM_MIC') {
+            externalMicHoldersRef.current.add(data.owner);
+            stopListening();
+          } else if (data.type === 'RELEASE_MIC') {
+            externalMicHoldersRef.current.delete(data.owner);
+            if (
+              externalMicHoldersRef.current.size === 0 &&
+              isVoiceActiveRef.current &&
+              !isManuallyPausedRef.current &&
+              !isSpeakingRef.current
+            ) {
+              setTimeout(() => startListening(), 200);
+            }
+          }
+        };
+      } catch {}
+    }
+
     return () => {
+      try {
+        channel?.close();
+      } catch {}
       if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
       if (recognitionRef.current) {
         try {
@@ -669,8 +764,9 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
 
   // Process Shopkeeper Spoken Voice
   const handleProcessShopkeeperVoice = (spokenText: string) => {
-    if (!activeVoiceOrder) return;
-    const lower = spokenText.toLowerCase();
+    const trimmed = spokenText.trim();
+    if (!trimmed) return;
+    const lower = trimmed.toLowerCase();
     const currentOrder = activeVoiceOrder;
 
     // Detect language of spoken response
@@ -907,227 +1003,250 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
       lower.includes('रद्द करो') ||
       lower.includes('कैंसिल');
 
-    // EXECUTE LIFECYCLE PROGRESSION:
-
-    // 1. STAGE 4: Handed to Delivery Partner -> Shipped
-    if (isShipped && (currentOrder.status === 'ready' || currentOrder.status === 'preparing' || currentOrder.status === 'shop_accepted' || currentOrder.status === 'request_sent')) {
-      stopListening();
-      const statusNote = 'Delivery partner has picked up — on the way for delivery! 🛵';
-      storage.updateOrderStatus(
-        currentOrder.id,
-        'out_for_delivery',
-        'On the way for delivery! 🛵',
-        statusNote,
-        { speaker: 'shopkeeper', text: spokenText }
-      );
-
-      let aiReply = '';
-      if (detected.dialect === 'te') {
-        aiReply = 'చాలా మంచిది! ఆర్డర్ డెలివరీ పార్టనర్‌తో బయలుదేరిందని కస్టమర్ పోర్టల్‌లో లైవ్ ట్రాకింగ్ అప్‌డేట్ చేసేశాను. ధన్యవాదాలు! 🛵';
-      } else if (detected.dialect === 'tenglish') {
-        aiReply = 'Super! Order dispatch ayindi ani customer ki update pampam. Live tracking modal lo kanipistundi! 🛵';
-      } else if (detected.dialect === 'hi' || detected.dialect === 'hinglish') {
-        aiReply = 'बहुत बढ़िया! ऑर्डर सफलतापूर्वक डिलीवरी पार्टनर को सौंप दिया गया है। ग्राहक को लाइव ट्रैकिंग दिख रही है। 🛵';
-      } else {
-        aiReply = 'Order dispatched with delivery partner! Customer notified that delivery is on the way! 🛵';
-      }
-
-      setAssistantStatus('Order dispatched for delivery 🛵');
-      speakAI(aiReply, () => {
-        if (isVoiceActiveRef.current && !isManuallyPausedRef.current) startListening();
-      }, detected.langCode);
-      return;
-    }
-
-    // 2. STAGE 3: Items Packed & Ready for Partner
-    if (isOrderReady) {
-      if (currentOrder.status === 'preparing' || currentOrder.status === 'shop_accepted' || currentOrder.status === 'request_sent') {
+    // EXECUTE LIFECYCLE PROGRESSION (if an active order is currently present):
+    if (currentOrder) {
+      // 1. STAGE 4: Handed to Delivery Partner -> Shipped
+      if (isShipped && (currentOrder.status === 'ready' || currentOrder.status === 'preparing' || currentOrder.status === 'shop_accepted' || currentOrder.status === 'request_sent')) {
         stopListening();
-        const statusNote = 'Items have been packed and are ready for delivery, waiting for delivery partner.';
+        const statusNote = 'Delivery partner has picked up — on the way for delivery! 🛵';
         storage.updateOrderStatus(
           currentOrder.id,
-          'ready',
-          'Packed & ready, waiting for delivery partner',
+          'out_for_delivery',
+          'On the way for delivery! 🛵',
           statusNote,
           { speaker: 'shopkeeper', text: spokenText }
         );
 
         let aiReply = '';
         if (detected.dialect === 'te') {
-          aiReply = 'ఆర్డర్ ప్యాక్ అయింది, డెలివరీ పార్టనర్ కోసం సిద్ధంగా ఉందని కస్టమర్‌కి అప్‌డేట్ చేశాను. డెలివరీ బాయ్ రాగానే సరుకులు ఇచ్చి "ఆర్డర్ పంపించాను" అని చెప్పండి.';
+          aiReply = 'చాలా మంచిది! ఆర్డర్ డెలివరీ పార్టనర్‌తో బయలుదేరిందని కస్టమర్ పోర్టల్‌లో లైవ్ ట్రాకింగ్ అప్‌డేట్ చేసేశాను. ధన్యవాదాలు! 🛵';
         } else if (detected.dialect === 'tenglish') {
-          aiReply = 'Items pack ayipoyayi ani customer portal lo update chesam. Delivery boy ravagane handover chesi "shipped" or "pampinchanu" ani cheppandi.';
+          aiReply = 'Super! Order dispatch ayindi ani customer ki update pampam. Live tracking modal lo kanipistundi! 🛵';
         } else if (detected.dialect === 'hi' || detected.dialect === 'hinglish') {
-          aiReply = 'सामान पैक हो चुका है और डिलीवरी पार्टनर के लिए तैयार है, ग्राहक को सूचना दे दी गई है। डिलीवरी बॉय को देने के बाद कहें "सामान भेज दिया"।';
+          aiReply = 'बहुत बढ़िया! ऑर्डर सफलतापूर्वक डिलीवरी पार्टनर को सौंप दिया गया है। ग्राहक को लाइव ट्रैकिंग दिख रही है। 🛵';
         } else {
-          aiReply = 'Got it! Updated customer portal: Items are packed and ready for delivery partner pickup.';
+          aiReply = 'Order dispatched with delivery partner! Customer notified that delivery is on the way! 🛵';
         }
 
-        setAssistantStatus('Items packed. Waiting for delivery partner...');
-        speakAI(aiReply, () => {
-          if (isVoiceActiveRef.current && !isManuallyPausedRef.current) startListening();
-        }, detected.langCode);
-        return;
-      } else if (currentOrder.status === 'ready') {
-        stopListening();
-        let aiReply = '';
-        if (detected.dialect === 'te' || detected.dialect === 'tenglish') {
-          aiReply = 'ఆర్డర్ ఇప్పటికే ప్యాక్ అయ్యి సిద్ధంగా ఉంది. డెలివరీ బాయ్ తీసుకెళ్లాక "ఆర్డర్ పంపించాను" అని చెప్పండి.';
-        } else if (detected.dialect === 'hi' || detected.dialect === 'hinglish') {
-          aiReply = 'ऑर्डर पहले ही पैक होकर तैयार है। डिलीवरी बॉय को देने के बाद बोलें "सामान भेज दिया"।';
-        } else {
-          aiReply = 'Order is already packed and waiting for delivery partner. When handed over, say "Shipped".';
-        }
-        setAssistantStatus('Items packed. Ready for delivery partner...');
+        setAssistantStatus('Order dispatched for delivery 🛵');
         speakAI(aiReply, () => {
           if (isVoiceActiveRef.current && !isManuallyPausedRef.current) startListening();
         }, detected.langCode);
         return;
       }
-    }
 
-    // 3. STAGE 2: Packaging Order in Progress
-    if (isPackingOrder) {
-      if (currentOrder.status === 'shop_accepted' || currentOrder.status === 'request_sent') {
+      // 2. STAGE 3: Items Packed & Ready for Partner
+      if (isOrderReady) {
+        if (currentOrder.status === 'preparing' || currentOrder.status === 'shop_accepted' || currentOrder.status === 'request_sent') {
+          stopListening();
+          const statusNote = 'Items have been packed and are ready for delivery, waiting for delivery partner.';
+          storage.updateOrderStatus(
+            currentOrder.id,
+            'ready',
+            'Packed & ready, waiting for delivery partner',
+            statusNote,
+            { speaker: 'shopkeeper', text: spokenText }
+          );
+
+          let aiReply = '';
+          if (detected.dialect === 'te') {
+            aiReply = 'ఆర్డర్ ప్యాక్ అయింది, డెలివరీ పార్టనర్ కోసం సిద్ధంగా ఉందని కస్టమర్‌కి అప్‌డేట్ చేశాను. డెలివరీ బాయ్ రాగానే సరుకులు ఇచ్చి "ఆర్డర్ పంపించాను" అని చెప్పండి.';
+          } else if (detected.dialect === 'tenglish') {
+            aiReply = 'Items pack ayipoyayi ani customer portal lo update chesam. Delivery boy ravagane handover chesi "shipped" or "pampinchanu" ani cheppandi.';
+          } else if (detected.dialect === 'hi' || detected.dialect === 'hinglish') {
+            aiReply = 'सामान पैक हो चुका है और डिलीवरी पार्टनर के लिए तैयार है, ग्राहक को सूचना दे दी गई है। डिलीवरी बॉय को देने के बाद कहें "सामान भेज दिया"।';
+          } else {
+            aiReply = 'Got it! Updated customer portal: Items are packed and ready for delivery partner pickup.';
+          }
+
+          setAssistantStatus('Items packed. Waiting for delivery partner...');
+          speakAI(aiReply, () => {
+            if (isVoiceActiveRef.current && !isManuallyPausedRef.current) startListening();
+          }, detected.langCode);
+          return;
+        } else if (currentOrder.status === 'ready') {
+          stopListening();
+          let aiReply = '';
+          if (detected.dialect === 'te' || detected.dialect === 'tenglish') {
+            aiReply = 'ఆర్డర్ ఇప్పటికే ప్యాక్ అయ్యి సిద్ధంగా ఉంది. డెలివరీ బాయ్ తీసుకెళ్లాక "ఆర్డర్ పంపించాను" అని చెప్పండి.';
+          } else if (detected.dialect === 'hi' || detected.dialect === 'hinglish') {
+            aiReply = 'ऑर्डर पहले ही पैक होकर तैयार है। डिलीवरी बॉय को देने के बाद बोलें "सामान भेज दिया"।';
+          } else {
+            aiReply = 'Order is already packed and waiting for delivery partner. When handed over, say "Shipped".';
+          }
+          setAssistantStatus('Items packed. Ready for delivery partner...');
+          speakAI(aiReply, () => {
+            if (isVoiceActiveRef.current && !isManuallyPausedRef.current) startListening();
+          }, detected.langCode);
+          return;
+        }
+      }
+
+      // 3. STAGE 2: Packaging Order in Progress
+      if (isPackingOrder) {
+        if (currentOrder.status === 'shop_accepted' || currentOrder.status === 'request_sent') {
+          stopListening();
+          const statusNote = 'Store is packing the items (Estimated 5 mins).';
+          storage.updateOrderStatus(
+            currentOrder.id,
+            'preparing',
+            'Items being packed (5 mins)',
+            statusNote,
+            { speaker: 'shopkeeper', text: spokenText }
+          );
+
+          let aiReply = '';
+          if (detected.dialect === 'te') {
+            aiReply = 'సరేనండి! సరుకులు ప్యాక్ అవుతున్నట్లు కస్టమర్ పోర్టల్‌లో అప్‌డేట్ చేసేశాను. ప్యాకింగ్ పూర్తయ్యాక "ఆర్డర్ రెడీగా ఉంది" అని చెప్పండి.';
+          } else if (detected.dialect === 'tenglish') {
+            aiReply = 'Items pack chestunnaru ani customer portal lo update ayindi. Packing avvagane "order ready" ani cheppandi.';
+          } else if (detected.dialect === 'hi' || detected.dialect === 'hinglish') {
+            aiReply = 'सामान पैक हो रहा है, मैंने ग्राहक को अपडेट कर दिया है। पैकिंग पूरी होने पर कहें "ऑर्डर तैयार है"।';
+          } else {
+            aiReply = 'Got it! Updated customer portal that items are being packed. When finished, say "Order ready".';
+          }
+
+          setAssistantStatus('Packaging in progress (5 mins)...');
+          speakAI(aiReply, () => {
+            if (isVoiceActiveRef.current && !isManuallyPausedRef.current) startListening();
+          }, detected.langCode);
+          return;
+        } else if (currentOrder.status === 'preparing') {
+          stopListening();
+          let aiReply = '';
+          if (detected.dialect === 'te' || detected.dialect === 'tenglish') {
+            aiReply = 'సరుకులు ప్రస్తుతం ప్యాకింగ్ లో ఉన్నాయి. పూర్తయ్యాక "ఆర్డర్ రెడీగా ఉంది" అని చెప్పండి.';
+          } else if (detected.dialect === 'hi' || detected.dialect === 'hinglish') {
+            aiReply = 'हाँ जी, सामान की पैकिंग चल रही है। पैकिंग पूरी होने पर बोलें "ऑर्डर तैयार है"।';
+          } else {
+            aiReply = 'Packaging is currently in progress. When done, say "Order ready".';
+          }
+          setAssistantStatus('Packaging in progress (5 mins)...');
+          speakAI(aiReply, () => {
+            if (isVoiceActiveRef.current && !isManuallyPausedRef.current) startListening();
+          }, detected.langCode);
+          return;
+        }
+      }
+
+      // 4. STAGE 1: Order Acceptance
+      if (isAcceptOrder) {
+        if (currentOrder.status === 'request_sent') {
+          stopListening();
+          const statusNote = 'Store accepted the order and confirmed items in stock.';
+          storage.updateOrderStatus(
+            currentOrder.id,
+            'shop_accepted',
+            'Order accepted (In Stock)',
+            statusNote,
+            { speaker: 'shopkeeper', text: spokenText }
+          );
+
+          let aiReply = '';
+          if (detected.dialect === 'te') {
+            aiReply = 'సరేనండి! ఆర్డర్ యాక్సెప్ట్ చేశాను. కస్టమర్‌కి సమాచారం పంపాను. మీరు సరుకులు ప్యాక్ చేయడం ప్రారంభించాక "ప్యాకింగ్ చేస్తున్నాను" అని చెప్పండి.';
+          } else if (detected.dialect === 'tenglish') {
+            aiReply = 'Order accept chesam! Customer ki update pampam. Pack chestunnappudu "packing the order" or "pack chestunna" ani cheppandi.';
+          } else if (detected.dialect === 'hi' || detected.dialect === 'hinglish') {
+            aiReply = 'हाँ जी! ऑर्डर स्वीकार कर लिया गया है। ग्राहक को सूचना भेज दी गई है। सामान पैक करना शुरू करने पर कहें "पैक कर रहा हूँ"।';
+          } else {
+            aiReply = 'Order accepted! Customer notified. When you start packing, say "Packing the order".';
+          }
+
+          setAssistantStatus('Order accepted. Waiting for packing confirmation...');
+          speakAI(aiReply, () => {
+            if (isVoiceActiveRef.current && !isManuallyPausedRef.current) startListening();
+          }, detected.langCode);
+          return;
+        } else if (currentOrder.status === 'shop_accepted') {
+          stopListening();
+          let aiReply = '';
+          if (detected.dialect === 'te' || detected.dialect === 'tenglish') {
+            aiReply = 'ఆర్డర్ ఇప్పటికే యాక్సెప్ట్ చేయబడింది! మీరు సరుకులు ప్యాక్ చేయడం మొదలుపెట్టాక "ప్యాకింగ్ చేస్తున్నాను" అని చెప్పండి.';
+          } else if (detected.dialect === 'hi' || detected.dialect === 'hinglish') {
+            aiReply = 'हाँ जी! ऑर्डर पहले ही स्वीकार हो चुका है। आप सामान पैक करना शुरू करने पर बोलें "पैक कर रहा हूँ"।';
+          } else {
+            aiReply = 'Order is already accepted! When you begin packing the items, say "Packing the order".';
+          }
+          setAssistantStatus('Order already accepted. Ready for packing...');
+          speakAI(aiReply, () => {
+            if (isVoiceActiveRef.current && !isManuallyPausedRef.current) startListening();
+          }, detected.langCode);
+          return;
+        } else if (currentOrder.status === 'preparing') {
+          stopListening();
+          let aiReply = '';
+          if (detected.dialect === 'te' || detected.dialect === 'tenglish') {
+            aiReply = 'ఆర్డర్ యాక్సెప్ట్ అయ్యి సరుకులు ప్యాక్ అవుతున్నాయి. ప్యాకింగ్ పూర్తయ్యాక "ఆర్డర్ రెడీగా ఉంది" అని చెప్పండి.';
+          } else if (detected.dialect === 'hi' || detected.dialect === 'hinglish') {
+            aiReply = 'ऑर्डर स्वीकार हो चुका है और सामान पैक हो रहा है। पूरा होने पर कहें "ऑर्डर तैयार है"।';
+          } else {
+            aiReply = 'Order is accepted and items are being packed. Say "Order ready" when packed.';
+          }
+          setAssistantStatus('Order accepted. Packaging in progress...');
+          speakAI(aiReply, () => {
+            if (isVoiceActiveRef.current && !isManuallyPausedRef.current) startListening();
+          }, detected.langCode);
+          return;
+        }
+      }
+
+      // 5. REJECTION
+      if (isReject && (currentOrder.status === 'request_sent' || currentOrder.status === 'shop_accepted')) {
         stopListening();
-        const statusNote = 'Store is packing the items (Estimated 5 mins).';
         storage.updateOrderStatus(
           currentOrder.id,
-          'preparing',
-          'Items being packed (5 mins)',
-          statusNote,
+          'rejected',
+          'Cancelled: Items out of stock',
+          'Store has no stock for requested items',
           { speaker: 'shopkeeper', text: spokenText }
         );
-
-        let aiReply = '';
-        if (detected.dialect === 'te') {
-          aiReply = 'సరేనండి! సరుకులు ప్యాక్ అవుతున్నట్లు కస్టమర్ పోర్టల్‌లో అప్‌డేట్ చేసేశాను. ప్యాకింగ్ పూర్తయ్యాక "ఆర్డర్ రెడీగా ఉంది" అని చెప్పండి.';
-        } else if (detected.dialect === 'tenglish') {
-          aiReply = 'Items pack chestunnaru ani customer portal lo update ayindi. Packing avvagane "order ready" ani cheppandi.';
-        } else if (detected.dialect === 'hi' || detected.dialect === 'hinglish') {
-          aiReply = 'सामान पैक हो रहा है, मैंने ग्राहक को अपडेट कर दिया है। पैकिंग पूरी होने पर कहें "ऑर्डर तैयार है"।';
-        } else {
-          aiReply = 'Got it! Updated customer portal that items are being packed. When finished, say "Order ready".';
-        }
-
-        setAssistantStatus('Packaging in progress (5 mins)...');
-        speakAI(aiReply, () => {
-          if (isVoiceActiveRef.current && !isManuallyPausedRef.current) startListening();
-        }, detected.langCode);
-        return;
-      } else if (currentOrder.status === 'preparing') {
-        stopListening();
-        let aiReply = '';
-        if (detected.dialect === 'te' || detected.dialect === 'tenglish') {
-          aiReply = 'సరుకులు ప్రస్తుతం ప్యాకింగ్ లో ఉన్నాయి. పూర్తయ్యాక "ఆర్డర్ రెడీగా ఉంది" అని చెప్పండి.';
-        } else if (detected.dialect === 'hi' || detected.dialect === 'hinglish') {
-          aiReply = 'हाँ जी, सामान की पैकिंग चल रही है। पैकिंग पूरी होने पर बोलें "ऑर्डर तैयार है"।';
-        } else {
-          aiReply = 'Packaging is currently in progress. When done, say "Order ready".';
-        }
-        setAssistantStatus('Packaging in progress (5 mins)...');
-        speakAI(aiReply, () => {
-          if (isVoiceActiveRef.current && !isManuallyPausedRef.current) startListening();
-        }, detected.langCode);
+        const aiReply =
+          detected.dialect === 'te' || detected.dialect === 'tenglish'
+            ? 'ఆర్డర్ తిరస్కరించబడింది. కస్టమర్‌కి సమాచారం పంపాను.'
+            : detected.dialect === 'hi' || detected.dialect === 'hinglish'
+            ? 'ऑर्डर रद्द कर दिया गया है।'
+            : 'Order rejected. Customer notified.';
+        speakAI(aiReply, undefined, detected.langCode);
         return;
       }
     }
 
-    // 4. STAGE 1: Order Acceptance
-    if (isAcceptOrder) {
-      if (currentOrder.status === 'request_sent') {
-        stopListening();
-        const statusNote = 'Store accepted the order and confirmed items in stock.';
-        storage.updateOrderStatus(
-          currentOrder.id,
-          'shop_accepted',
-          'Order accepted (In Stock)',
-          statusNote,
-          { speaker: 'shopkeeper', text: spokenText }
-        );
+    // IF NOT an order lifecycle command, OR no active order:
+    // Seamlessly answer ANY store question via Multilingual Shopkeeper Intent Engine!
+    stopListening();
+    const result = aiService.handleMultilingualShopkeeperIntent(trimmed, shop.id, voiceLang);
 
-        let aiReply = '';
-        if (detected.dialect === 'te') {
-          aiReply = 'సరేనండి! ఆర్డర్ యాక్సెప్ట్ చేశాను. కస్టమర్‌కి సమాచారం పంపాను. మీరు సరుకులు ప్యాక్ చేయడం ప్రారంభించాక "ప్యాకింగ్ చేస్తున్నాను" అని చెప్పండి.';
-        } else if (detected.dialect === 'tenglish') {
-          aiReply = 'Order accept chesam! Customer ki update pampam. Pack chestunnappudu "packing the order" or "pack chestunna" ani cheppandi.';
-        } else if (detected.dialect === 'hi' || detected.dialect === 'hinglish') {
-          aiReply = 'हाँ जी! ऑर्डर स्वीकार कर लिया गया है। ग्राहक को सूचना भेज दी गई है। सामान पैक करना शुरू करने पर कहें "पैक कर रहा हूँ"।';
-        } else {
-          aiReply = 'Order accepted! Customer notified. When you start packing, say "Packing the order".';
-        }
-
-        setAssistantStatus('Order accepted. Waiting for packing confirmation...');
-        speakAI(aiReply, () => {
-          if (isVoiceActiveRef.current && !isManuallyPausedRef.current) startListening();
-        }, detected.langCode);
-        return;
-      } else if (currentOrder.status === 'shop_accepted') {
-        // If shopkeeper repeats "order accept karo" while already accepted, DO NOT ask what to do!
-        stopListening();
-        let aiReply = '';
-        if (detected.dialect === 'te' || detected.dialect === 'tenglish') {
-          aiReply = 'ఆర్డర్ ఇప్పటికే యాక్సెప్ట్ చేయబడింది! మీరు సరుకులు ప్యాక్ చేయడం మొదలుపెట్టాక "ప్యాకింగ్ చేస్తున్నాను" అని చెప్పండి.';
-        } else if (detected.dialect === 'hi' || detected.dialect === 'hinglish') {
-          aiReply = 'हाँ जी! ऑर्डर पहले ही स्वीकार हो चुका है। आप सामान पैक करना शुरू करने पर बोलें "पैक कर रहा हूँ"।';
-        } else {
-          aiReply = 'Order is already accepted! When you begin packing the items, say "Packing the order".';
-        }
-        setAssistantStatus('Order already accepted. Ready for packing...');
-        speakAI(aiReply, () => {
-          if (isVoiceActiveRef.current && !isManuallyPausedRef.current) startListening();
-        }, detected.langCode);
-        return;
-      } else if (currentOrder.status === 'preparing') {
-        stopListening();
-        let aiReply = '';
-        if (detected.dialect === 'te' || detected.dialect === 'tenglish') {
-          aiReply = 'ఆర్డర్ యాక్సెప్ట్ అయ్యి సరుకులు ప్యాక్ అవుతున్నాయి. ప్యాకింగ్ పూర్తయ్యాక "ఆర్డర్ రెడీగా ఉంది" అని చెప్పండి.';
-        } else if (detected.dialect === 'hi' || detected.dialect === 'hinglish') {
-          aiReply = 'ऑर्डर स्वीकार हो चुका है और सामान पैक हो रहा है। पूरा होने पर कहें "ऑर्डर तैयार है"।';
-        } else {
-          aiReply = 'Order is accepted and items are being packed. Say "Order ready" when packed.';
-        }
-        setAssistantStatus('Order accepted. Packaging in progress...');
-        speakAI(aiReply, () => {
-          if (isVoiceActiveRef.current && !isManuallyPausedRef.current) startListening();
-        }, detected.langCode);
-        return;
-      }
+    if (result.switchLang) {
+      setVoiceLang(result.switchLang);
+      try {
+        localStorage.setItem('impulx_shopkeeper_voice_lang', result.switchLang);
+      } catch {}
     }
 
-    // REJECTION
-    if (isReject && (currentOrder.status === 'request_sent' || currentOrder.status === 'shop_accepted')) {
-      stopListening();
-      storage.updateOrderStatus(
-        currentOrder.id,
-        'rejected',
-        'Cancelled: Items out of stock',
-        'Store has no stock for requested items',
-        { speaker: 'shopkeeper', text: spokenText }
-      );
-      const aiReply =
-        detected.dialect === 'te' || detected.dialect === 'tenglish'
-          ? 'ఆర్డర్ తిరస్కరించబడింది. కస్టమర్‌కి సమాచారం పంపాను.'
-          : detected.dialect === 'hi' || detected.dialect === 'hinglish'
-          ? 'ऑर्डर रद्द कर दिया गया है।'
-          : 'Order rejected. Customer notified.';
-      speakAI(aiReply, undefined, detected.langCode);
-      return;
-    }
+    setAssistantStatus(result.reply.substring(0, 95));
+    setLastSpokenText(result.reply);
 
-    // Fallback guidance if command wasn't recognized
-    const guidance =
-      detected.dialect === 'te'
-        ? 'చెప్పండి: "ఆర్డర్ ని యాక్సెప్ట్ చెయ్", "ప్యాకింగ్ చేస్తున్నాను", "ఆర్డర్ రెడీగా ఉంది", లేదా "ఆర్డర్ పంపించాను".'
-        : detected.dialect === 'tenglish'
-        ? 'Cheppandi: "Order ni accept chey", "Packing the order", "Order ready", or "Shipped".'
-        : detected.dialect === 'hi' || detected.dialect === 'hinglish'
-        ? 'बोलिए: "ऑर्डर स्वीकार करो", "पैक कर रहा हूँ", "ऑर्डर तैयार है", या "सामान भेज दिया"।'
-        : 'Say: "Order ni accept chey / Accept order", "Packing the order", "Order ready", or "Shipped".';
-    speakAI(guidance, () => {
-      if (isVoiceActiveRef.current && !isManuallyPausedRef.current) startListening();
-    }, detected.langCode);
+    setConversationFeed((prev) => [
+      ...prev.slice(-8),
+      {
+        id: `conv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        spoken: trimmed,
+        reply: result.reply,
+        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        intent: result.intent,
+      },
+    ]);
+
+    speakAI(
+      result.reply,
+      () => {
+        if (isVoiceActiveRef.current && !isManuallyPausedRef.current) {
+          startListening();
+        }
+      },
+      result.targetLangCode
+    );
   };
 
   const handleSimulateNewCustomerOrder = () => {
@@ -1158,7 +1277,8 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
   return (
     <>
       {/* 24/7 AI Persistent Voice Dock at Top of Merchant Screen */}
-      <div className="bg-gradient-to-r from-slate-900 via-slate-800 to-emerald-950 text-white rounded-2xl p-3 sm:p-4 mb-5 border border-emerald-500/30 shadow-md flex flex-col md:flex-row md:items-center justify-between gap-3">
+      {/* 24/7 AI Persistent Voice Dock at Top of Merchant Screen */}
+      <div className="bg-gradient-to-r from-slate-900 via-slate-800 to-emerald-950 text-white rounded-2xl p-3 sm:p-4 mb-4 border border-emerald-500/30 shadow-md flex flex-col md:flex-row md:items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <div className="relative flex items-center justify-center">
             <span className="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-400/40 text-emerald-400 flex items-center justify-center font-bold">
@@ -1171,10 +1291,17 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
           <div>
             <div className="flex items-center gap-2">
               <span className="text-xs sm:text-sm font-black tracking-tight flex items-center gap-1.5">
-                <span>impulx.ai 24/7 Voice Dispatcher</span>
-                <span className="text-[10px] bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 font-bold px-2 py-0.5 rounded-full uppercase">
-                  Always Active
-                </span>
+                <span>impulx.ai 24/7 Live AI Assistant</span>
+                {isListening ? (
+                  <span className="text-[10px] bg-emerald-500/20 text-emerald-300 border border-emerald-400/40 font-black px-2.5 py-0.5 rounded-full uppercase flex items-center gap-1 animate-pulse">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping"></span>
+                    <span>● LIVE 2-WAY AI</span>
+                  </span>
+                ) : (
+                  <span className="text-[10px] bg-amber-500/20 text-amber-300 border border-amber-400/40 font-bold px-2 py-0.5 rounded-full uppercase">
+                    AI Standby
+                  </span>
+                )}
               </span>
             </div>
             <p className="text-[11px] text-slate-300 flex items-center gap-1.5 mt-0.5">
@@ -1188,7 +1315,7 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
           </div>
         </div>
 
-        {/* Controls: Voice Language, Sound, Mic Pause/Resume, & Simulate Order */}
+        {/* Controls: Voice Language, Sound, Live Connection Toggle, & Simulate Order */}
         <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap">
           {/* Language Dropdown */}
           <div className="relative inline-flex items-center">
@@ -1224,28 +1351,35 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
             {isSoundMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
           </button>
 
-          {/* Mic Pause / Resume Toggle */}
-          <button
-            onClick={handleToggleMic}
-            className={`px-3 py-1.5 rounded-xl border font-bold text-xs flex items-center gap-1.5 transition ${
-              isListening
-                ? 'bg-red-600 text-white border-red-500 animate-pulse shadow-md shadow-red-500/30'
-                : 'bg-slate-800 border-slate-700 text-slate-300 hover:text-white'
-            }`}
-            title={isListening ? 'Click to Pause Mic' : 'Click to Resume Mic'}
-          >
-            {isListening ? (
-              <>
-                <Mic className="w-4 h-4 text-white" />
-                <span>Pause Mic</span>
-              </>
-            ) : (
-              <>
-                <MicOff className="w-4 h-4 text-slate-400" />
-                <span>Resume Mic</span>
-              </>
-            )}
-          </button>
+          {/* LIVE AI Connection Controls */}
+          {isListening ? (
+            <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 font-bold text-xs shadow-sm">
+                <span className="relative flex h-2 w-2">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                  <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-400"></span>
+                </span>
+                <span>LIVE</span>
+              </div>
+              <button
+                onClick={handleToggleMic}
+                className="px-2.5 py-1.5 rounded-xl border border-slate-700 bg-slate-800/90 hover:bg-slate-700 text-slate-300 hover:text-white font-semibold text-xs flex items-center gap-1.5 transition"
+                title="Pause microphone for privacy"
+              >
+                <MicOff className="w-3.5 h-3.5 text-slate-400" />
+                <span>Pause</span>
+              </button>
+            </div>
+          ) : (
+            <button
+              onClick={handleStartLiveAI}
+              className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-400 hover:from-emerald-400 hover:to-teal-300 text-slate-950 font-black text-xs flex items-center gap-2 transition shadow-lg shadow-emerald-500/25 animate-pulse shrink-0"
+              title="Start 2-Way Live AI Conversation"
+            >
+              <Play className="w-3.5 h-3.5 fill-slate-950" />
+              <span>Start LIVE AI</span>
+            </button>
+          )}
 
           {/* Simulate Customer Order Button */}
           <button
@@ -1255,6 +1389,117 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
           >
             <Sparkles className="w-3.5 h-3.5" />
             <span>Simulate Order</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Real-time Voice Hearing Pill */}
+      {interimTranscript && (
+        <div className="p-3 bg-emerald-500/15 border border-emerald-500/40 rounded-2xl text-xs text-emerald-950 dark:text-emerald-200 font-bold flex items-center gap-2 mb-4 animate-fadeIn shadow-sm">
+          <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-ping"></span>
+          <span>Hearing: "{interimTranscript}"</span>
+        </div>
+      )}
+
+      {/* LIVE 2-WAY AI CONVERSATION FEED & STORE DETAILS BAR */}
+      <div className="bg-white rounded-3xl p-4 border border-slate-200 shadow-sm mb-6 space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
+          <div className="flex items-center gap-2">
+            <div className="w-8 h-8 rounded-xl bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold">
+              <Bot className="w-4 h-4 text-emerald-700" />
+            </div>
+            <div>
+              <h4 className="text-xs font-black text-slate-900 tracking-tight flex items-center gap-2">
+                <span>Live 2-Way Kirana Copilot</span>
+                <span className="text-[10px] bg-emerald-100 text-emerald-800 font-bold px-2 py-0.5 rounded-full">
+                  Two-Way Active
+                </span>
+              </h4>
+              <p className="text-[11px] text-slate-500">
+                {voiceLang === 'te-IN'
+                  ? 'మీరు ఏదైనా మాట్లాడండి — స్టాక్, అమ్మకాలు, ఖాతా బాకీలు, ధరలు ఏ వివరమైనా AI సమాధానం ఇస్తుంది.'
+                  : voiceLang === 'hi-IN'
+                  ? 'आप बोलकर कुछ भी पूछें — स्टॉक, दैनिक बिक्री, उधारी, दाम आदि की पूरी जानकारी AI तुरंत देगा।'
+                  : 'Speak naturally anytime — ask about sales, low stock, customer khata dues, prices, or orders.'}
+              </p>
+            </div>
+          </div>
+
+          {conversationFeed.length > 0 && (
+            <button
+              onClick={() => setConversationFeed([])}
+              className="text-[10px] font-bold text-slate-400 hover:text-slate-600 transition self-end sm:self-auto"
+            >
+              Clear Feed
+            </button>
+          )}
+        </div>
+
+        {/* Recent Conversation Turns Feed */}
+        {conversationFeed.length > 0 ? (
+          <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+            {conversationFeed.map((c) => (
+              <div
+                key={c.id}
+                className="p-3 rounded-2xl bg-slate-50 border border-slate-200 text-xs space-y-1.5 animate-fadeIn"
+              >
+                <div className="flex items-center justify-between text-[10px] text-slate-400">
+                  <span className="font-bold text-slate-700 flex items-center gap-1.5">
+                    <span className="text-emerald-700">🗣️</span> Shopkeeper:
+                  </span>
+                  <span>{c.time}</span>
+                </div>
+                <p className="font-extrabold text-slate-900 pl-4 border-l-2 border-slate-300">
+                  "{c.spoken}"
+                </p>
+                <div className="pt-1.5 border-t border-slate-200/80 flex items-start gap-1.5 text-emerald-950 font-medium bg-emerald-50/70 p-2.5 rounded-xl border border-emerald-200">
+                  <span className="font-black text-emerald-700 shrink-0">🤖 AI:</span>
+                  <span className="leading-relaxed">{c.reply}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="p-3 rounded-2xl bg-slate-50 border border-dashed border-slate-200 flex items-center gap-2 text-xs text-slate-500">
+            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+            <span>
+              {voiceLang === 'te-IN'
+                ? 'AI మీ మాట వినడానికి సిద్ధంగా ఉంది. క్రింది బటన్లను నొక్కండి లేదా మైక్రోఫోన్‌లో నేరుగా మాట్లాడండి.'
+                : voiceLang === 'hi-IN'
+                ? 'AI आपकी बात सुनने के लिए तैयार है। नीचे दिए गए बटन दबाएं या सीधे बोलें।'
+                : 'Live 2-way AI is listening. Speak your query aloud or tap any sample below.'}
+            </span>
+          </div>
+        )}
+
+        {/* Quick Clickable Store Voice Prompts */}
+        <div className="pt-1 flex items-center gap-2 flex-wrap text-xs">
+          <span className="text-[11px] font-bold text-slate-400 shrink-0">
+            {voiceLang === 'te-IN' ? 'నమూనా ప్రశ్నలు:' : voiceLang === 'hi-IN' ? 'पूछें:' : 'Ask anytime:'}
+          </span>
+          <button
+            onClick={() => handleProcessShopkeeperVoice('ఈరోజు సేల్స్ ఎంత')}
+            className="px-2.5 py-1 rounded-xl bg-slate-100 hover:bg-emerald-50 hover:border-emerald-300 border border-slate-200 text-slate-800 font-bold transition flex items-center gap-1 shadow-2xs"
+          >
+            💰 <span>{voiceLang === 'te-IN' ? 'ఈరోజు సేల్స్ ఎంత?' : voiceLang === 'hi-IN' ? 'आज की बिक्री?' : "Today's Sales"}</span>
+          </button>
+          <button
+            onClick={() => handleProcessShopkeeperVoice('స్టాక్ తక్కువ ఉన్నవి చూపించు')}
+            className="px-2.5 py-1 rounded-xl bg-slate-100 hover:bg-amber-50 hover:border-amber-300 border border-slate-200 text-slate-800 font-bold transition flex items-center gap-1 shadow-2xs"
+          >
+            📦 <span>{voiceLang === 'te-IN' ? 'స్టాక్ చెక్ చేయి' : voiceLang === 'hi-IN' ? 'कम स्टॉक?' : 'Check Low Stock'}</span>
+          </button>
+          <button
+            onClick={() => handleProcessShopkeeperVoice('కస్టమర్ల ఖాతా బాకీ ఎంత')}
+            className="px-2.5 py-1 rounded-xl bg-slate-100 hover:bg-purple-50 hover:border-purple-300 border border-slate-200 text-slate-800 font-bold transition flex items-center gap-1 shadow-2xs"
+          >
+            📖 <span>{voiceLang === 'te-IN' ? 'ఖాతా బాకీ ఎంత?' : voiceLang === 'hi-IN' ? 'उधार कितना?' : 'Customer Dues'}</span>
+          </button>
+          <button
+            onClick={() => handleProcessShopkeeperVoice('ఆర్డర్లు ఎన్ని ఉన్నాయి')}
+            className="px-2.5 py-1 rounded-xl bg-slate-100 hover:bg-blue-50 hover:border-blue-300 border border-slate-200 text-slate-800 font-bold transition flex items-center gap-1 shadow-2xs"
+          >
+            🛵 <span>{voiceLang === 'te-IN' ? 'ఆర్డర్లు ఎన్ని?' : voiceLang === 'hi-IN' ? 'कितने ऑर्डर हैं?' : 'Active Orders'}</span>
           </button>
         </div>
       </div>
