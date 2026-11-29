@@ -210,37 +210,10 @@ export const VoiceInputModal: React.FC<VoiceInputModalProps> = ({
         if (status.state === 'denied') {
           return 'denied';
         }
-        if (status.state === 'granted') {
-          return 'ok';
-        }
       }
     } catch {
-      // Safari / Firefox / some Chromium configs may throw on 'microphone' query
+      // Fall through to native SpeechRecognition prompt
     }
-
-    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        // Release hardware stream immediately so SpeechRecognition can capture it
-        stream.getTracks().forEach((track) => track.stop());
-        await new Promise((resolve) => setTimeout(resolve, 60));
-        return 'ok';
-      } catch (err: any) {
-        const name = err?.name || '';
-        if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
-          return 'denied';
-        }
-        if (
-          name === 'NotFoundError' ||
-          name === 'DevicesNotFoundError' ||
-          name === 'NotReadableError' ||
-          name === 'TrackStartError'
-        ) {
-          return 'no-device';
-        }
-      }
-    }
-
     return 'ok';
   };
 
@@ -397,38 +370,12 @@ export const VoiceInputModal: React.FC<VoiceInputModalProps> = ({
             return;
           }
 
-          const elapsedMs = Date.now() - lastStartAtRef.current;
-
-          // Keep mic active smoothly if user hasn't spoken yet
-          if (sessionError === 'no-speech' || (!sessionError && elapsedMs >= 1500)) {
-            if (noSpeechRetryCountRef.current < 8) {
-              noSpeechRetryCountRef.current += 1;
-              startTimerRef.current = setTimeout(() => {
-                if (wantListeningRef.current && isOpenRef.current && sessionIdRef.current === mySessionId) {
-                  startListening(true);
-                }
-              }, 160);
-              return;
+          // Keep microphone connection continuously active without drops
+          startTimerRef.current = setTimeout(() => {
+            if (wantListeningRef.current && isOpenRef.current && sessionIdRef.current === mySessionId) {
+              startListening(true);
             }
-          }
-
-          // Momentary browser abort (e.g. another tab just yielding mic) -> single clean retry
-          if ((sessionError === 'aborted' || !sessionError) && elapsedMs < 1500 && noSpeechRetryCountRef.current < 2) {
-            noSpeechRetryCountRef.current += 1;
-            startTimerRef.current = setTimeout(() => {
-              if (wantListeningRef.current && isOpenRef.current && sessionIdRef.current === mySessionId) {
-                startListening(true);
-              }
-            }, 250);
-            return;
-          }
-
-          wantListeningRef.current = false;
-          setIsInitializing(false);
-          setIsListening(false);
-          if (!sessionError && elapsedMs < 1500) {
-            setSpeechError(getLocalizedError('immediate-stop'));
-          }
+          }, 160);
         };
 
         recognition.start();

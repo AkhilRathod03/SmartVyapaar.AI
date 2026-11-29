@@ -25,6 +25,7 @@ import { storage } from '../../services/storageService';
 import { aiService } from '../../services/aiService';
 import { Order, OrderStatus } from '../../types';
 import { useLanguage, Language } from '../../context/LanguageContext';
+import { useNavigate } from 'react-router-dom';
 
 // Product name localization for UI pill tags
 export const getLocalizedProductName = (
@@ -124,6 +125,7 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
   shopId = 'shop-1',
 }) => {
   const { language, t } = useLanguage();
+  const navigate = useNavigate();
   const shop = storage.getShopById(shopId) || storage.getShops()[0];
 
   const [orders, setOrders] = useState<Order[]>(() => storage.getOrders(shop.id));
@@ -246,12 +248,31 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
         const teluguVoice = voices.find(
           (v) => v.lang.startsWith('te') || v.name.toLowerCase().includes('telugu')
         );
-        if (teluguVoice) utterance.voice = teluguVoice;
+        if (teluguVoice) {
+          utterance.voice = teluguVoice;
+        } else {
+          const indicVoice = voices.find(
+            (v) => v.lang.includes('IN') || v.name.toLowerCase().includes('india') || v.name.toLowerCase().includes('heera') || v.name.toLowerCase().includes('ravi')
+          );
+          if (indicVoice) utterance.voice = indicVoice;
+        }
       } else if (targetLang === 'hi-IN') {
         const hindiVoice = voices.find(
           (v) => v.lang.startsWith('hi') || v.name.toLowerCase().includes('hindi')
         );
-        if (hindiVoice) utterance.voice = hindiVoice;
+        if (hindiVoice) {
+          utterance.voice = hindiVoice;
+        } else {
+          const indicVoice = voices.find(
+            (v) => v.lang.includes('IN') || v.name.toLowerCase().includes('india') || v.name.toLowerCase().includes('heera') || v.name.toLowerCase().includes('ravi')
+          );
+          if (indicVoice) utterance.voice = indicVoice;
+        }
+      } else {
+        const indicVoice = voices.find(
+          (v) => v.lang.includes('IN') || v.name.toLowerCase().includes('india')
+        );
+        if (indicVoice) utterance.voice = indicVoice;
       }
 
       isSpeakingRef.current = true;
@@ -730,29 +751,32 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
     const matchedHindi = hindiKeywords.filter((k) => lower.includes(k)).length;
     const matchedEnglish = englishKeywords.filter((k) => lower.includes(k)).length;
 
-    if (hasTeluguScript || matchedTelugu > 0) {
-      if (voiceLang !== 'te-IN') {
-        setVoiceLang('te-IN');
-        try {
-          localStorage.setItem('impulx_shopkeeper_voice_lang', 'te-IN');
-        } catch {}
-      }
+    // Prioritize user's selected voice language for consistent Kirana dialogue
+    if (hasTeluguScript || matchedTelugu > 0 || (voiceLang === 'te-IN' && !hasHindiScript && matchedHindi === 0)) {
       return {
         langCode: 'te-IN',
-        dialect: matchedEnglish > 0 ? 'tenglish' : 'te',
+        dialect: matchedTelugu > 0 && !hasTeluguScript ? 'tenglish' : hasTeluguScript ? 'te' : 'tenglish',
       };
     }
 
-    if (hasHindiScript || matchedHindi > 0) {
-      if (voiceLang !== 'hi-IN') {
-        setVoiceLang('hi-IN');
-        try {
-          localStorage.setItem('impulx_shopkeeper_voice_lang', 'hi-IN');
-        } catch {}
-      }
+    if (hasHindiScript || matchedHindi > 0 || (voiceLang === 'hi-IN' && !hasTeluguScript && matchedTelugu === 0)) {
       return {
         langCode: 'hi-IN',
-        dialect: matchedEnglish > 0 ? 'hinglish' : 'hi',
+        dialect: matchedHindi > 0 && !hasHindiScript ? 'hinglish' : hasHindiScript ? 'hi' : 'hinglish',
+      };
+    }
+
+    if (voiceLang === 'te-IN') {
+      return {
+        langCode: 'te-IN',
+        dialect: 'tenglish',
+      };
+    }
+
+    if (voiceLang === 'hi-IN') {
+      return {
+        langCode: 'hi-IN',
+        dialect: 'hinglish',
       };
     }
 
@@ -1136,55 +1160,49 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
           const statusNote = 'Store accepted the order and confirmed items in stock.';
           storage.updateOrderStatus(
             currentOrder.id,
-            'shop_accepted',
-            'Order accepted (In Stock)',
+            'preparing',
+            'Items being packed (5 mins)',
             statusNote,
             { speaker: 'shopkeeper', text: spokenText }
           );
 
           let aiReply = '';
+          let ttsAudio = '';
           if (detected.dialect === 'te') {
-            aiReply = 'సరేనండి! ఆర్డర్ యాక్సెప్ట్ చేశాను. కస్టమర్‌కి సమాచారం పంపాను. మీరు సరుకులు ప్యాక్ చేయడం ప్రారంభించాక "ప్యాకింగ్ చేస్తున్నాను" అని చెప్పండి.';
+            aiReply = 'ఆర్డర్ అంగీకరించబడింది! సరుకులు అందుబాటులో ఉన్నాయని, ప్యాకింగ్ మొదలైందని కస్టమర్‌కి అప్‌డేట్ చేసాను. ✅';
+            ttsAudio = 'Order accept chesam! Items unnayani, packing start ayindi ani customer ki update pampam.';
           } else if (detected.dialect === 'tenglish') {
-            aiReply = 'Order accept chesam! Customer ki update pampam. Pack chestunnappudu "packing the order" or "pack chestunna" ani cheppandi.';
+            aiReply = 'Order accept chesam! Items unnayani, packing start ayindi ani customer ki live update pampam. ✅';
+            ttsAudio = 'Order accept chesam! Items unnayani, packing start ayindi ani customer ki live update pampam.';
           } else if (detected.dialect === 'hi' || detected.dialect === 'hinglish') {
-            aiReply = 'हाँ जी! ऑर्डर स्वीकार कर लिया गया है। ग्राहक को सूचना भेज दी गई है। सामान पैक करना शुरू करने पर कहें "पैक कर रहा हूँ"।';
+            aiReply = 'ऑर्डर स्वीकार कर लिया गया है! ग्राहक को लाइव सूचना भेज दी गई है कि सामान उपलब्ध है और पैक हो रहा है। ✅';
+            ttsAudio = 'Order accept kar liya hai! Customer ko update bhej diya ki saman available hai aur pack ho raha hai.';
           } else {
-            aiReply = 'Order accepted! Customer notified. When you start packing, say "Packing the order".';
+            aiReply = 'Order accepted! Customer notified that items are in stock and being packed. ✅';
+            ttsAudio = 'Order accepted! Customer notified that items are in stock and being packed.';
           }
 
-          setAssistantStatus('Order accepted. Waiting for packing confirmation...');
-          speakAI(aiReply, () => {
+          setAssistantStatus('Order accepted & packing in progress...');
+          speakAI(ttsAudio || aiReply, () => {
             if (isVoiceActiveRef.current && !isManuallyPausedRef.current) startListening();
           }, detected.langCode);
           return;
-        } else if (currentOrder.status === 'shop_accepted') {
+        } else if (currentOrder.status === 'shop_accepted' || currentOrder.status === 'preparing') {
           stopListening();
           let aiReply = '';
+          let ttsAudio = '';
           if (detected.dialect === 'te' || detected.dialect === 'tenglish') {
-            aiReply = 'ఆర్డర్ ఇప్పటికే యాక్సెప్ట్ చేయబడింది! మీరు సరుకులు ప్యాక్ చేయడం మొదలుపెట్టాక "ప్యాకింగ్ చేస్తున్నాను" అని చెప్పండి.';
+            aiReply = 'ఆర్డర్ ఇప్పటికే అంగీకరించబడింది! సరుకులు ప్యాక్ అవుతున్నాయి. ✅';
+            ttsAudio = 'Order already accept chesam. Items pack chestunnaru.';
           } else if (detected.dialect === 'hi' || detected.dialect === 'hinglish') {
-            aiReply = 'हाँ जी! ऑर्डर पहले ही स्वीकार हो चुका है। आप सामान पैक करना शुरू करने पर बोलें "पैक कर रहा हूँ"।';
+            aiReply = 'ऑर्डर पहले ही स्वीकार हो चुका है! सामान पैक किया जा रहा है। ✅';
+            ttsAudio = 'Order pehle hi accept ho gaya hai. Saman pack ho raha hai.';
           } else {
-            aiReply = 'Order is already accepted! When you begin packing the items, say "Packing the order".';
+            aiReply = 'Order is already accepted and items are being packed. ✅';
+            ttsAudio = 'Order is already accepted and items are being packed.';
           }
           setAssistantStatus('Order already accepted. Ready for packing...');
-          speakAI(aiReply, () => {
-            if (isVoiceActiveRef.current && !isManuallyPausedRef.current) startListening();
-          }, detected.langCode);
-          return;
-        } else if (currentOrder.status === 'preparing') {
-          stopListening();
-          let aiReply = '';
-          if (detected.dialect === 'te' || detected.dialect === 'tenglish') {
-            aiReply = 'ఆర్డర్ యాక్సెప్ట్ అయ్యి సరుకులు ప్యాక్ అవుతున్నాయి. ప్యాకింగ్ పూర్తయ్యాక "ఆర్డర్ రెడీగా ఉంది" అని చెప్పండి.';
-          } else if (detected.dialect === 'hi' || detected.dialect === 'hinglish') {
-            aiReply = 'ऑर्डर स्वीकार हो चुका है और सामान पैक हो रहा है। पूरा होने पर कहें "ऑर्डर तैयार है"।';
-          } else {
-            aiReply = 'Order is accepted and items are being packed. Say "Order ready" when packed.';
-          }
-          setAssistantStatus('Order accepted. Packaging in progress...');
-          speakAI(aiReply, () => {
+          speakAI(ttsAudio || aiReply, () => {
             if (isVoiceActiveRef.current && !isManuallyPausedRef.current) startListening();
           }, detected.langCode);
           return;
@@ -1217,6 +1235,11 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
     stopListening();
     const result = aiService.handleMultilingualShopkeeperIntent(trimmed, shop.id, voiceLang);
 
+    // Dynamically navigate to module/page if requested by voice
+    if (result.navigateTo) {
+      navigate(result.navigateTo);
+    }
+
     if (result.switchLang) {
       setVoiceLang(result.switchLang);
       try {
@@ -1238,8 +1261,10 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
       },
     ]);
 
+    const audioTextToSpeak = result.ttsAudioText || result.reply;
+
     speakAI(
-      result.reply,
+      audioTextToSpeak,
       () => {
         if (isVoiceActiveRef.current && !isManuallyPausedRef.current) {
           startListening();
