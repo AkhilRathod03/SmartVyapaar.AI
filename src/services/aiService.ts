@@ -192,6 +192,24 @@ class AIService {
   public parseCustomerRequest(input: string): ParsedProductRequest[] {
     if (!input || !input.trim()) return [];
 
+    const lowerInput = input.toLowerCase().trim();
+
+    // Guard: Analytical questions, reporting queries, statements, and conversational queries are NOT product orders
+    const isAnalyticalOrQuery =
+      /^(give|show|what|how|why|when|where|who|which|can|could|please|tell|generate|download|export|print|create|draft|explain|suggest|guide|advise|audit|check|analyze)\b/i.test(lowerInput) ||
+      /(kavali|chupinchu|cheppu|ivvu|ivvandi|chupandi|chudali|batao|dikhao|banao|bhejo|kholo|dikhaiye|chahiye|de do|dena)\b/i.test(lowerInput) ||
+      /\b(pdf|report|statement|audit|sales|profit|revenue|margin|loss|turnover|expense|income|khata|due|balance|karchulu|ammakaalu|bikri|hisaab|hisab|udhar|baaki|analysis|summary|whatsapp)\b/i.test(lowerInput);
+
+    if (isAnalyticalOrQuery) {
+      // Only proceed if it explicitly contains known product grocery aliases or explicit product quantities
+      const hasSpecificProduct = PRODUCT_ALIASES.some((a) =>
+        a.patterns.some((p) => p.test(lowerInput))
+      );
+      if (!hasSpecificProduct) {
+        return [];
+      }
+    }
+
     const cleaned = input
       .toLowerCase()
       .replace(/[.,!?;:]/g, ' ')
@@ -250,6 +268,7 @@ class AIService {
     if (tokens.length === 0) return null;
 
     let quantity = 1;
+    let hasExplicitQty = false;
     let productTokens: string[] = [];
 
     // Check if first token or token followed by 'x' or 'kg' is a number
@@ -258,6 +277,7 @@ class AIService {
       const parsedQty = this.extractQuantity(token);
       if (parsedQty !== null) {
         quantity = parsedQty;
+        hasExplicitQty = true;
       } else if (['packet', 'packets', 'piece', 'pieces', 'kg', 'kgs', 'bottle', 'bottles', 'bag', 'bags', 'x', 'times'].includes(token)) {
         // unit token, ignore in name
         continue;
@@ -284,14 +304,21 @@ class AIService {
       }
     }
 
-    // Generic fallback if unknown product
-    return {
-      rawQuery: segment,
-      name: this.capitalizeWords(productPhrase),
-      canonicalName: this.capitalizeWords(productPhrase),
-      quantity: Math.max(1, quantity),
-      unit: 'piece',
-    };
+    // Generic fallback: ONLY if explicit numeric quantity is provided and phrase does not contain forbidden query/report words
+    const hasForbiddenQueryWord =
+      /\b(pdf|report|statement|audit|sales|profit|revenue|margin|loss|turnover|expense|income|khata|due|balance|karchulu|ammakaalu|bikri|hisab|udhar|baaki|how|what|why|give|show|tell|download|generate|today|yesterday|tomorrow|eeroju|ninna|aaj|kal|order|store|shop|copilot|help)\b/i.test(productPhrase);
+
+    if (hasExplicitQty && !hasForbiddenQueryWord && productPhrase.length >= 2 && productTokens.length <= 4) {
+      return {
+        rawQuery: segment,
+        name: this.capitalizeWords(productPhrase),
+        canonicalName: this.capitalizeWords(productPhrase),
+        quantity: Math.max(1, quantity),
+        unit: 'piece',
+      };
+    }
+
+    return null;
   }
 
   private extractQuantity(word: string): number | null {
@@ -736,62 +763,73 @@ class AIService {
     }
 
     // 3. Inventory Restock Pattern:
-    // "10 soaps vachayi", "10 soaps, 5 oil packets, 3 tube lights", "Restocked 20 milk packets"
-    const parsedItems = this.parseCustomerRequest(text);
-    if (parsedItems.length > 0) {
-      const isRestock =
-        lower.includes('vachayi') ||
-        lower.includes('vachai') ||
-        lower.includes('వచ్చాయి') ||
-        lower.includes('వచ్చింది') ||
-        lower.includes('వచ్చినవి') ||
-        lower.includes('ఆయా') ||
-        lower.includes('आए') ||
-        lower.includes('आया') ||
-        lower.includes('खरीदा') ||
-        lower.includes('restock') ||
-        lower.includes('added') ||
-        lower.includes('vachindi') ||
-        lower.includes('incoming') ||
-        lower.includes('stock') ||
-        !lower.includes('sold');
+    // "10 soaps vachayi", "10 soaps, 5 oil packets, 3 tube lights stock lo cherchu", "Restocked 20 milk packets"
+    const isAnalyticalOrQuery =
+      /\b(pdf|report|sales|statement|audit|khata|due|balance|expense|profit|revenue|how|what|show|give|tell|download|generate|chupinchu|ivvu|kavali|batao|dikhao)\b/i.test(lower);
 
-      // Check if price is specified, e.g. "10 Lux soaps at 20 rupees each"
-      const priceMatch = lower.match(/(?:at|for|rate|price|each)?\s*(\d+)\s*(?:rupees|rs|rs\.|\/-|each|రూపాయలు|रुपये)/i);
-      const unitPrice = priceMatch ? parseInt(priceMatch[1], 10) : undefined;
+    if (!isAnalyticalOrQuery) {
+      const parsedItems = this.parseCustomerRequest(text);
+      if (parsedItems.length > 0) {
+        const isRestock =
+          lower.includes('vachayi') ||
+          lower.includes('vachai') ||
+          lower.includes('వచ్చాయి') ||
+          lower.includes('వచ్చింది') ||
+          lower.includes('వచ్చినవి') ||
+          lower.includes('ఆయా') ||
+          lower.includes('आए') ||
+          lower.includes('आया') ||
+          lower.includes('खरीदा') ||
+          lower.includes('restock') ||
+          lower.includes('restocked') ||
+          lower.includes('stock lo cherchu') ||
+          lower.includes('stock lo pettu') ||
+          lower.includes('stock lo add') ||
+          lower.includes('stock me jodo') ||
+          lower.includes('add to stock') ||
+          lower.includes('add to inventory') ||
+          lower.includes('incoming stock') ||
+          lower.includes('maal aaya');
 
-      const itemsDesc = parsedItems.map((p) => `${p.quantity} ${p.unit} ${p.canonicalName}`).join(', ');
-      const isTelugu = /[\u0C00-\u0C7F]/.test(text) || lower.includes('vachayi') || lower.includes('stock lo') || lower.includes('చేయి') || lower.includes('కలుపు');
-      const isHindi = /[\u0900-\u097F]/.test(text) || lower.includes('aaye') || lower.includes('jodo');
+        if (isRestock) {
+          // Check if price is specified, e.g. "10 Lux soaps at 20 rupees each"
+          const priceMatch = lower.match(/(?:at|for|rate|price|each)?\s*(\d+)\s*(?:rupees|rs|rs\.|\/-|each|రూపాయలు|रुपये)/i);
+          const unitPrice = priceMatch ? parseInt(priceMatch[1], 10) : undefined;
 
-      const reply = isTelugu
-        ? `సరుకులు స్టాక్ లో చేర్చడం అర్థమైంది: ${itemsDesc}.`
-        : isHindi
-        ? `स्टॉक में सामान जोड़ने की पहचान की गई: ${itemsDesc}।`
-        : `Understood: Adding ${itemsDesc} to store inventory.`;
+          const itemsDesc = parsedItems.map((p) => `${p.quantity} ${p.unit} ${p.canonicalName}`).join(', ');
+          const isTelugu = /[\u0C00-\u0C7F]/.test(text) || lower.includes('vachayi') || lower.includes('stock lo') || lower.includes('చేయి') || lower.includes('కలుపు');
+          const isHindi = /[\u0900-\u097F]/.test(text) || lower.includes('aaye') || lower.includes('jodo');
 
-      return {
-        reply,
-        actionType: 'inventory_add',
-        structuredData: {
-          type: 'inventory_add',
-          title: isTelugu ? 'స్టాక్ లో సరుకులు చేర్చండి' : isHindi ? 'स्टॉक में नया सामान जोड़ें' : 'Confirm Inventory Restock',
-          fields: parsedItems.map((p) => ({
-            label: p.canonicalName,
-            value: `+${p.quantity} ${p.unit} ${unitPrice ? `(@ ₹${unitPrice})` : ''}`,
-          })),
-          payload: {
-            shopId: currentShopId,
-            items: parsedItems.map((p) => ({
-              productName: p.canonicalName,
-              quantity: p.quantity,
-              unit: p.unit,
-              price: unitPrice || 25,
-            })),
-          },
-          status: 'pending',
-        },
-      };
+          const reply = isTelugu
+            ? `సరుకులు స్టాక్ లో చేర్చడం అర్థమైంది: ${itemsDesc}.`
+            : isHindi
+            ? `स्टॉक में सामान जोड़ने की पहचान की गई: ${itemsDesc}।`
+            : `Understood: Adding ${itemsDesc} to store inventory.`;
+
+          return {
+            reply,
+            actionType: 'inventory_add',
+            structuredData: {
+              type: 'inventory_add',
+              title: isTelugu ? 'స్టాక్ లో సరుకులు చేర్చండి' : isHindi ? 'स्टॉक में नया सामान जोड़ें' : 'Confirm Inventory Restock',
+              fields: parsedItems.map((p) => ({
+                label: p.canonicalName,
+                value: `+${p.quantity} ${p.unit} ${unitPrice ? `(@ ₹${unitPrice})` : ''}`,
+              })),
+              payload: {
+                shopId: currentShopId,
+                items: parsedItems.map((p) => ({
+                  productName: p.canonicalName,
+                  quantity: p.quantity,
+                  unit: p.unit,
+                  price: unitPrice || 25,
+                })),
+              },
+              status: 'pending',
+            },
+          };
+        }
+      }
     }
 
     // General fallback
@@ -1163,7 +1201,11 @@ class AIService {
         lower.includes('ammakaalu') ||
         lower.includes('bikri') ||
         lower.includes('రిపోర్టు') ||
-        lower.includes('వ్యాపార');
+        lower.includes('వ్యాపార') ||
+        lower.includes('today') ||
+        lower.includes('yesterday') ||
+        lower.includes('eeroju') ||
+        lower.includes('ninna');
 
       if (isSalesReport) {
         const shopTxns = storage.getTransactions(currentShopId);
@@ -1173,24 +1215,26 @@ class AIService {
         const totalKhata = customers.reduce((sum, c) => sum + (c.khataBalance || 0), 0);
         const shopOrders = storage.getOrders(currentShopId);
 
+        const salesPayload = {
+          shop,
+          totalSales: todaySales,
+          totalExpenses,
+          netProfit,
+          totalKhataDue: totalKhata,
+          totalOrders: shopOrders.length,
+          recentSales: shopTxns.slice(0, 5),
+          expenseBreakdown: [],
+        };
+
         try {
-          pdfService.generateBusinessReport({
-            shop,
-            totalSales: todaySales,
-            totalExpenses,
-            netProfit,
-            totalKhataDue: totalKhata,
-            totalOrders: shopOrders.length,
-            recentSales: shopTxns.slice(0, 5),
-            expenseBreakdown: [],
-          });
+          pdfService.generateBusinessReport(salesPayload);
         } catch (e) {
           console.error('Failed to generate sales report PDF:', e);
         }
 
         const reply =
           dialect === 'te'
-            ? `దుకాణం వ్యాపార అమ్మకాల సమగ్ర రిపోర్టు PDF సిద్ధంగా ఉంది మరియు డౌన్‌లోడ్ చేయబడింది! 📊`
+            ? `దుకాణం వ్యాపార అమ్మకాల సమగ్ర రిపోర్టు PDF సిద్ధంగా ఉంది మరియు డౌన్‌లోడ్ చేయబడింది! (నేటి అమ్మకాలు: ₹${todaySales}) 📊`
             : dialect === 'tenglish'
             ? `Store business sales report PDF download ayindi! Net sales ₹${todaySales}. 📊`
             : dialect === 'hi' || dialect === 'hinglish'
@@ -1207,6 +1251,17 @@ class AIService {
           pdfAction: {
             type: 'sales_report',
             fileName: 'Store_Performance_Report.pdf',
+          },
+          structuredData: {
+            type: 'pdf_download',
+            title:
+              dialect === 'te'
+                ? 'స్టోర్ సేల్స్ & బిజినెస్ రిపోర్ట్ PDF'
+                : dialect === 'hi'
+                ? 'दुकान बिक्री एवं बिज़नेस रिपोर्ट PDF'
+                : 'Store Performance & Sales Report PDF',
+            pdfAction: 'sales_report',
+            payload: salesPayload,
           },
         };
       }
@@ -2051,20 +2106,31 @@ class AIService {
 
     // 26. ADD INVENTORY INTENT ("Na store lo 5 sabbulu cherchu", "2 oil packets add karo", "3 biscuit boxes vachayi", "10 toothpaste tubes stock lo pettu")
     const isAddInventory =
-      lower.includes('add') ||
-      lower.includes('cherchu') ||
-      lower.includes('pettu') ||
-      lower.includes('jodo') ||
-      lower.includes('daalo') ||
-      lower.includes('vachayi') ||
-      lower.includes('vachai') ||
-      lower.includes('aaye') ||
-      lower.includes('చేర్చు') ||
-      lower.includes('పెట్టు') ||
-      lower.includes('వచ్చాయి') ||
-      lower.includes('जोड़ो') ||
-      lower.includes('डालो') ||
-      lower.includes('आए');
+      !hasPdfKeyword &&
+      !lower.includes('sales') &&
+      !lower.includes('report') &&
+      !lower.includes('statement') &&
+      !lower.includes('audit') &&
+      !lower.includes('how') &&
+      !lower.includes('what') &&
+      !lower.includes('give') &&
+      !lower.includes('show') &&
+      (
+        lower.includes('cherchu') ||
+        lower.includes('pettu') ||
+        lower.includes('jodo') ||
+        lower.includes('daalo') ||
+        lower.includes('vachayi') ||
+        lower.includes('vachai') ||
+        lower.includes('aaye') ||
+        lower.includes('చేర్చు') ||
+        lower.includes('పెట్టు') ||
+        lower.includes('వచ్చాయి') ||
+        lower.includes('जोड़ो') ||
+        lower.includes('डालो') ||
+        lower.includes('आए') ||
+        (lower.includes('add') && (lower.includes('stock') || lower.includes('inventory') || lower.includes('store')))
+      );
 
     if (isAddInventory) {
       const parsed = this.parseCustomerRequest(raw);
@@ -2114,13 +2180,23 @@ class AIService {
 
     // 27. Fallback: Parse via legacy method or provide natural Kirana response
     const legacy = this.parseShopkeeperInput(raw, currentShopId);
+    if (legacy.actionType === 'credit_sale' || legacy.actionType === 'expense' || legacy.actionType === 'inventory_add') {
+      return {
+        intent: legacy.actionType === 'credit_sale' ? 'CUSTOMER_CREDIT' : legacy.actionType === 'expense' ? 'EXPENSE' : 'ADD_INVENTORY',
+        actionType: legacy.actionType,
+        reply: legacy.reply,
+        targetLangCode,
+        dialect,
+        structuredData: legacy.structuredData,
+      };
+    }
+
     return {
-      intent: legacy.actionType === 'credit_sale' ? 'CUSTOMER_CREDIT' : legacy.actionType === 'expense' ? 'EXPENSE' : 'GENERAL',
-      actionType: legacy.actionType,
+      intent: 'GENERAL',
+      actionType: 'general',
       reply: legacy.reply,
       targetLangCode,
       dialect,
-      structuredData: legacy.structuredData,
     };
   }
 

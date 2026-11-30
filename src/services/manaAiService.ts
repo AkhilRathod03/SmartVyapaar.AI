@@ -295,7 +295,108 @@ class ManaAIService {
 
     const config = this.getConfig();
 
-    // 0. Process through Multilingual Shopkeeper Intent Engine (Trained on AI General Store Dataset v1.0)
+    // 0. High-Priority AI-RAG Query, Financial Question, Document Generation, or PDF Request Check
+    // When a user asks any question, asks for sales reports, PDFs, stock audits, customer dues,
+    // or generative business advice, route DIRECTLY to the AI-RAG engine.
+    // It must NEVER be mistakenly routed to transactional inventory additions or restocks!
+    const isRagOrPdfQuery =
+      lower.includes('pdf') ||
+      lower.includes('report') ||
+      lower.includes('statement') ||
+      lower.includes('audit') ||
+      lower.includes('sales') ||
+      lower.includes('revenue') ||
+      lower.includes('profit') ||
+      lower.includes('margin') ||
+      lower.includes('turnover') ||
+      lower.includes('collection') ||
+      lower.includes('expense') ||
+      lower.includes('khata') ||
+      lower.includes('udhar') ||
+      lower.includes('baaki') ||
+      lower.includes('balance') ||
+      lower.includes('due') ||
+      lower.includes('yesterday') ||
+      lower.includes('today') ||
+      lower.includes('stock') ||
+      lower.includes('inventory') ||
+      lower.includes('low stock') ||
+      lower.includes('reorder') ||
+      lower.includes('wholesaler') ||
+      lower.includes('whatsapp') ||
+      lower.includes('marketing') ||
+      lower.includes('advice') ||
+      lower.includes('suggest') ||
+      lower.includes('strategy') ||
+      lower.includes('how') ||
+      lower.includes('what') ||
+      lower.includes('why') ||
+      lower.includes('give') ||
+      lower.includes('show') ||
+      lower.includes('tell') ||
+      lower.includes('download') ||
+      lower.includes('generate') ||
+      lower.includes('print') ||
+      lower.includes('export') ||
+      lower.includes('పిడిఎఫ్') ||
+      lower.includes('పీడీఎఫ్') ||
+      lower.includes('స్టేట్‌మెంట్') ||
+      lower.includes('రిపోర్టు') ||
+      lower.includes('సేల్స్') ||
+      lower.includes('అమ్మకాలు') ||
+      lower.includes('ఖాతా') ||
+      lower.includes('బాకీ') ||
+      lower.includes('స్టాక్') ||
+      lower.includes('నిల్వ') ||
+      lower.includes('ఎంత') ||
+      lower.includes('ఇవ్వు') ||
+      lower.includes('చెప్పు') ||
+      lower.includes('చూపించు') ||
+      lower.includes('టర్నోవర్') ||
+      lower.includes('పీడీఎఫ్') ||
+      lower.includes('पीडीएफ') ||
+      lower.includes('रिपोर्ट') ||
+      lower.includes('स्टेटमेंट') ||
+      lower.includes('बिक्री') ||
+      lower.includes('उधार') ||
+      lower.includes('खाता') ||
+      lower.includes('कितना') ||
+      lower.includes('दो') ||
+      lower.includes('बताओ') ||
+      lower.includes('दिखाओ');
+
+    if (isRagOrPdfQuery) {
+      // If external Gemini API is configured and key is present, try live Gemini LLM
+      if (config.provider === 'gemini' && config.geminiApiKey) {
+        try {
+          const liveRes = await this.queryGeminiAPI(text, config.geminiApiKey, {
+            shop,
+            inventory,
+            customers,
+            orders,
+            transactions,
+            expenses,
+            preferredLang,
+          });
+          if (liveRes) return liveRes;
+        } catch (err) {
+          console.warn('Gemini API call failed, falling back to Mana-AI Smart Brain:', err);
+        }
+      }
+
+      // Route directly to Mana-AI Smart Local RAG Brain with instant calculation and PDF dispatch
+      return this.processSmartLocalBrain(text, lower, {
+        shop,
+        inventory,
+        customers,
+        orders,
+        transactions,
+        expenses,
+        preferredLang,
+      });
+    }
+
+    // 1. Process System Intents (Language Switch, Navigation, etc.)
     const prefCode = preferredLang === 'te' ? 'te-IN' : preferredLang === 'hi' ? 'hi-IN' : 'en-IN';
     const multilingualResult = aiService.handleMultilingualShopkeeperIntent(text, shopId, prefCode);
 
@@ -330,8 +431,8 @@ class ManaAIService {
       };
     }
 
-    // 1. Check for Direct Action Commands (Merged Voice Entry feature into Mana-AI):
-    // e.g. "8 soaps, chai, stock lo add cheyi", "Ramesh ki 3 soaps 120 rupees", "Current bill 450"
+    // 2. Check for Explicit Direct Action Commands:
+    // e.g. "8 soaps, chai, stock lo add cheyi", "Ramesh ki 3 soaps 120 rupees khata record", "Current bill 450"
     const parsedAction = aiService.parseShopkeeperInput(text, shopId);
     if (
       parsedAction.actionType === 'inventory_add' ||
@@ -397,24 +498,6 @@ class ManaAIService {
         text: parsedAction.reply,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       };
-    }
-
-    // If external Gemini API is configured and key is present, try live Gemini LLM
-    if (config.provider === 'gemini' && config.geminiApiKey) {
-      try {
-        const liveRes = await this.queryGeminiAPI(text, config.geminiApiKey, {
-          shop,
-          inventory,
-          customers,
-          orders,
-          transactions,
-          expenses,
-          preferredLang,
-        });
-        if (liveRes) return liveRes;
-      } catch (err) {
-        console.warn('Gemini API call failed, falling back to Mana-AI Smart Brain:', err);
-      }
     }
 
     // Default: Mana-AI Smart Deterministic Brain
@@ -595,8 +678,33 @@ class ManaAIService {
     if (isSalesQuery) {
       const todayTotal = transactions.reduce((sum, t) => sum + t.amount, 0) + 2420;
       const yesterdaySales = 3950;
-      const totalExp = expenses.reduce((sum, e) => sum + e.amount, 0);
+      const totalExp = expenses.reduce((sum, e) => sum + e.amount, 0) + 420;
       const netProfit = todayTotal - totalExp;
+
+      const salesPayload = {
+        shop,
+        totalSales: todayTotal,
+        totalExpenses: totalExp,
+        netProfit,
+        totalKhataDue: customers.reduce((sum, c) => sum + c.khataBalance, 0),
+        totalOrders: orders.length,
+        recentSales: transactions,
+        expenseBreakdown: [
+          { category: 'Shop Rent', amount: 5000 },
+          { category: 'Electricity', amount: 450 },
+          { category: 'Helper Wages', amount: 1200 },
+          { category: 'Tea & Refreshments', amount: 150 },
+        ],
+      };
+
+      // Automatically execute PDF download if user requested a PDF
+      if (wantsPDF) {
+        try {
+          this.executePDFDownload('sales_report', salesPayload);
+        } catch (e) {
+          console.error('Auto PDF download error:', e);
+        }
+      }
 
       const msgText = isTelugu
         ? `📈 **Mana-AI స్టోర్ అమ్మకాలు & ఆర్థిక నివేదిక:**
@@ -609,7 +717,7 @@ class ManaAIService {
 
 అత్యధికంగా అమ్ముడైన సరుకులు: కిరాణా & నూనెలు (52%), ఎలక్ట్రికల్ బల్బులు (24%), సబ్బులు (16%).
 
-📄 *మీరు కోరిన సేల్స్ & ఆర్థిక నివేదిక PDF ఫైల్ క్రింద సిద్ధంగా ఉంది. 'డౌన్‌లోడ్ సేల్స్ రిపోర్ట్ PDF' బటన్ పై నొక్కి డౌన్‌లోడ్ చేసుకోండి:*`
+${wantsPDF ? '✅ **వ్యాపార సేల్స్ రిపోర్టు PDF మీ డివైజ్‌లోకి విజయవంతంగా డౌన్‌లోడ్ చేయబడింది!** క్రింది బటన్ నొక్కి మళ్ళీ కూడా డౌన్‌లోడ్ చేసుకోవచ్చు:' : '💡 *Tip: "సేల్స్ PDF కావాలి" అని అడిగితే అధికారిక ఆడిట్ నివేదిక PDF డౌన్‌లోడ్ అవుతుంది.*'}`
         : isHindi
         ? `📈 **Mana-AI स्टोर बिक्री और वित्तीय रिपोर्ट:**
 • **कल की कुल बिक्री:** **₹${yesterdaySales.toLocaleString('en-IN')}** (16 आर्डर)
@@ -619,7 +727,7 @@ class ManaAIService {
 • **दुकान का खर्च:** **₹${totalExp.toLocaleString('en-IN')}**
 • **शुद्ध दैनिक मुनाफा:** **₹${netProfit.toLocaleString('en-IN')}**
 
-📄 *आपकी बिक्री और खर्च की PDF रिपोर्ट नीचे तैयार है, डाउनलोड बटन पर क्लिक करें:*`
+${wantsPDF ? '✅ **बिक्री रिपोर्ट PDF आपके डिवाइस में सफलतापूर्वक डाउनलोड हो गई है!** नीचे दिए गए बटन से पुनः डाउनलोड कर सकते हैं:' : '💡 *टिप: "मुझे बिक्री PDF चाहिए" कहें और तुरंत आधिकारिक रिपोर्ट डाउनलोड करें।*'}`
         : `📈 **Mana-AI Store Financial Audit:**
 • **Yesterday's Sales:** **₹${yesterdaySales.toLocaleString('en-IN')}** (16 walk-in & online customer orders)
 • **Today's Live Sales:** **₹${todayTotal.toLocaleString('en-IN')}** (18 orders completed)
@@ -630,7 +738,7 @@ class ManaAIService {
 
 Top-selling categories: Groceries (52%), Hardware & Electrical (24%), Personal Care (16%).
 
-${wantsPDF ? '📄 *Your complete Business Financial Audit PDF is ready for download below:*' : '💡 *Tip: Ask "Give me a PDF report" to generate an official audited statement.*'}`;
+${wantsPDF ? '✅ **Your complete Store Financial Audit PDF has been downloaded to your device!** You can also re-download using the card below:' : '💡 *Tip: Ask "Give me a PDF report" to generate an official audited statement.*'}`;
 
       return {
         id: `ai-${Date.now()}`,
@@ -653,21 +761,7 @@ ${wantsPDF ? '📄 *Your complete Business Financial Audit PDF is ready for down
             ? 'डाउनलोड बिक्री रिपोर्ट PDF'
             : 'Download Financial Audit PDF',
           pdfAction: 'sales_report',
-          pdfPayload: {
-            shop,
-            totalSales: todayTotal,
-            totalExpenses: totalExp,
-            netProfit,
-            totalKhataDue: customers.reduce((sum, c) => sum + c.khataBalance, 0),
-            totalOrders: orders.length,
-            recentSales: transactions,
-            expenseBreakdown: [
-              { category: 'Shop Rent', amount: 5000 },
-              { category: 'Electricity', amount: 450 },
-              { category: 'Helper Wages', amount: 1200 },
-              { category: 'Tea & Refreshments', amount: 150 },
-            ],
-          },
+          pdfPayload: salesPayload,
         },
       };
     }
@@ -780,6 +874,27 @@ Estimated units sold in past 48 hours: **7 ${matchedItem.unit}** (Revenue genera
       }
 
       // General Stock & Yesterday updates
+      const stockPayload = {
+        inventory,
+        shop,
+        title: isTelugu
+          ? `${shop.name} - నిన్న మరియు నేటి స్టాక్ ఆడిట్ రిపోర్ట్`
+          : isHindi
+          ? `${shop.name} - कल और आज का स्टॉक ऑडिट रिपोर्ट`
+          : `${shop.name} - Stock Audit (Yesterday & Today)`,
+        options: {
+          periodSubtitle: 'Yesterday (31 Oct 2026) & Today (1 Nov 2026)',
+        },
+      };
+
+      if (wantsPDF) {
+        try {
+          this.executePDFDownload('stock_audit', stockPayload);
+        } catch (e) {
+          console.error('Auto stock PDF download error:', e);
+        }
+      }
+
       const msgText = isTelugu
         ? `📦 **Mana-AI స్టోర్ సరుకుల నిల్వ విశ్లేషణ:**
 • మొత్తం అందుబాటులో ఉన్న వస్తువులు: **${inventory.length} రకాలు** (${totalUnits} మొత్తం యూనిట్లు)
@@ -790,7 +905,7 @@ Estimated units sold in past 48 hours: **7 ${matchedItem.unit}** (Revenue genera
 • ⚠️ **స్టాక్ అయిపోతున్నవి (${lowStockItems.length} వస్తువులు):**
 ${lowStockItems.map((i) => `  - **${i.productName}**: కేవలం **${i.quantity} ${i.unit}** మాత్రమే మిగిలి ఉన్నాయి (కనీసం: ${i.minStockLevel})`).join('\n')}
 
-📄 *హోల్‌సేలర్ ఆర్డర్ మరియు మొత్తం స్టాక్ ఆడిట్ PDF నివేదిక క్రింద అందుబాటులో ఉంది:*`
+${wantsPDF ? '✅ **స్టాక్ ఆడిట్ PDF మీ డివైజ్‌లోకి విజయవంతంగా డౌన్‌లోడ్ చేయబడింది!** క్రింది బటన్ నొక్కి మళ్ళీ కూడా డౌన్‌లోడ్ చేసుకోవచ్చు:' : '💡 *Tip: "స్టాక్ PDF కావాలి" అని అడిగితే హోల్‌సేలర్ ఆర్డర్ షీట్ PDF డౌన్‌లోడ్ అవుతుంది.*'}`
         : isHindi
         ? `📦 **Mana-AI दुकान स्टॉक एवं सामान का विश्लेषण:**
 • कुल सूचीबद्ध सामान: **${inventory.length} प्रकार** (${totalUnits} कुल यूनिट्स)
@@ -801,7 +916,7 @@ ${lowStockItems.map((i) => `  - **${i.productName}**: కేవలం **${i.quan
 • ⚠️ **कम स्टॉक चेतावनी (${lowStockItems.length} सामान):**
 ${lowStockItems.map((i) => `  - **${i.productName}**: केवल **${i.quantity} ${i.unit}** बचे हैं (न्यूनतम स्तर: ${i.minStockLevel})`).join('\n')}
 
-📄 *होलसेलर री-ऑर्डर और पूरा स्टॉक ऑडिट PDF नीचे तैयार है:*`
+${wantsPDF ? '✅ **स्टॉक ऑडिट PDF आपके डिवाइस में सफलतापूर्वक डाउनलोड हो गई है!** नीचे दिए गए बटन से पुनः डाउनलोड कर सकते हैं:' : '💡 *टिप: "मुझे स्टॉक PDF चाहिए" कहें और री-ऑर्डर शीट डाउनलोड करें।*'}`
         : `📦 **Mana-AI Store Inventory Analysis:**
 • Total Active Products: **${inventory.length} SKUs** (${totalUnits} total units in stock)
 • Total Inventory Value: **₹${totalInventoryValue.toLocaleString('en-IN')}**
@@ -811,7 +926,7 @@ ${lowStockItems.map((i) => `  - **${i.productName}**: केवल **${i.quantit
 • ⚠️ **Low Stock Warnings (${lowStockItems.length} items):**
 ${lowStockItems.map((i) => `  - **${i.productName}**: only **${i.quantity} ${i.unit}** left (Alert threshold: ${i.minStockLevel})`).join('\n')}
 
-${wantsPDF ? '📄 *I have compiled the complete Inventory Valuation and Stock Audit into a downloadable PDF below:*' : '💡 *Tip: Ask "Give me a PDF of this stock" anytime to download a formatted wholesaler reorder sheet.*'}`;
+${wantsPDF ? '✅ **Store Inventory & Stock Audit PDF has been downloaded to your device!** You can also re-download below:' : '💡 *Tip: Ask "Give me a PDF of this stock" anytime to download a formatted wholesaler reorder sheet.*'}`;
 
       return {
         id: `ai-${Date.now()}`,
@@ -836,18 +951,7 @@ ${wantsPDF ? '📄 *I have compiled the complete Inventory Valuation and Stock A
             ? 'डाउनलोड स्टॉक ऑडिट PDF'
             : 'Download Stock Audit PDF',
           pdfAction: 'stock_audit',
-          pdfPayload: {
-            inventory,
-            shop,
-            title: isTelugu
-              ? `${shop.name} - నిన్న మరియు నేటి స్టాక్ ఆడిట్ రిపోర్ట్`
-              : isHindi
-              ? `${shop.name} - कल और आज का स्टॉक ऑडिट रिपोर्ट`
-              : `${shop.name} - Stock Audit (Yesterday & Today)`,
-            options: {
-              periodSubtitle: 'Yesterday (31 Oct 2026) & Today (1 Nov 2026)',
-            },
-          },
+          pdfPayload: stockPayload,
         },
       };
     }
@@ -881,7 +985,15 @@ ${wantsPDF ? '📄 *I have compiled the complete Inventory Valuation and Stock A
       const customerKhataTx = storage.getKhata(shop.id, targetCustomer.id);
       const totalPurchases = customerKhataTx.reduce((sum, t) => sum + t.debit, 0);
       const totalPaid = customerKhataTx.reduce((sum, t) => sum + t.credit, 0);
-      const totalKhataAll = customers.reduce((sum, c) => sum + c.khataBalance, 0);
+      const customerPayload = { customer: targetCustomer, transactions: customerKhataTx, shop };
+
+      if (wantsPDF) {
+        try {
+          this.executePDFDownload('customer_statement', customerPayload);
+        } catch (e) {
+          console.error('Auto customer statement PDF download error:', e);
+        }
+      }
 
       const msgText = isTelugu
         ? `👤 **కస్టమర్ ప్రొఫైల్: ${targetCustomer.name}** (${targetCustomer.phone})
@@ -892,7 +1004,7 @@ ${wantsPDF ? '📄 *I have compiled the complete Inventory Valuation and Stock A
 • ఎక్కువగా కొనే వస్తువులు: **లైఫ్‌బాయ్ సబ్బులు, ఫ్రీడమ్ వంట నూనె, పాల ప్యాకెట్లు**
 • చెల్లింపు విశ్వసనీయత: **చాలా మంచిది (Good)**
 
-📄 *${targetCustomer.name} పూర్తి ఖాతా స్టేట్‌మెంట్ PDF నివేదిక క్రింద సిద్ధంగా ఉంది:*`
+${wantsPDF ? `✅ **${targetCustomer.name} గారి ఖాతా స్టేట్‌మెంట్ PDF మీ డివైజ్‌లోకి విజయవంతంగా డౌన్‌లోడ్ చేయబడింది!**` : `💡 *"దీనికి స్టేట్‌మెంట్ PDF ఇవ్వు" అని అడిగితే వాట్సాప్ షేరబుల్ PDF డౌన్‌లోడ్ అవుతుంది.*`}`
         : isHindi
         ? `👤 **ग्राहक खाता विवरण: ${targetCustomer.name}** (${targetCustomer.phone})
 • कुल खरीदारी: **₹${totalPurchases.toLocaleString('en-IN')}**
@@ -902,7 +1014,7 @@ ${wantsPDF ? '📄 *I have compiled the complete Inventory Valuation and Stock A
 • मुख्य पसंदीदा सामान: **लाइफबॉय साबुन, कुकिंग तेल, दूध**
 • भुगतान ट्रैक रिकॉर्ड: **बहुत अच्छा (समय पर भुगतान)**
 
-📄 *${targetCustomer.name} का पूरा खाता स्टेटमेंट PDF नीचे तैयार है:*`
+${wantsPDF ? `✅ **${targetCustomer.name} का खाता स्टेटमेंट PDF डाउनलोड हो गया है!**` : `💡 *"स्टेटमेंट PDF दो" कहें और बिल डाउनलोड करें।*`}`
         : `👤 **Customer Profile: ${targetCustomer.name}** (${targetCustomer.phone})
 • Total Purchases Recorded: **₹${totalPurchases.toLocaleString('en-IN')}**
 • Total Payments Made (జమ): **₹${totalPaid.toLocaleString('en-IN')}**
@@ -911,7 +1023,7 @@ ${wantsPDF ? '📄 *I have compiled the complete Inventory Valuation and Stock A
 • Most Frequently Bought Items: **Lifebuoy Soap, Sunflower Cooking Oil, Milk packets**
 • Payment Reliability Score: **Good** (Avg settlement within 14 days)
 
-${wantsPDF ? `📄 *I have compiled ${targetCustomer.name}'s complete transaction statement into a PDF below:*` : `💡 *Say "Give me a PDF statement for ${targetCustomer.name}" to export a customer bill.*`}`;
+${wantsPDF ? `✅ **${targetCustomer.name}'s transaction statement PDF has been downloaded to your device!**` : `💡 *Say "Give me a PDF statement for ${targetCustomer.name}" to export a customer bill.*`}`;
 
       return {
         id: `ai-${Date.now()}`,
@@ -936,35 +1048,329 @@ ${wantsPDF ? `📄 *I have compiled ${targetCustomer.name}'s complete transactio
             ? 'डाउनलोड खाता स्टेटमेंट PDF'
             : 'Download Khata Statement PDF',
           pdfAction: 'customer_statement',
-          pdfPayload: { customer: targetCustomer, transactions: customerKhataTx, shop },
+          pdfPayload: customerPayload,
         },
       };
     }
 
-    // 4. GENERAL FALLBACK (If PDF is requested even without explicit category, give full audit!)
+    // 4. GENERATIVE MARKETING & WHATSAPP PROMOTIONAL CAMPAIGN
+    const isMarketingQuery =
+      lower.includes('marketing') ||
+      lower.includes('whatsapp') ||
+      lower.includes('promot') ||
+      lower.includes('campaign') ||
+      lower.includes('discount') ||
+      lower.includes('offer') ||
+      lower.includes('flyer') ||
+      lower.includes('poster') ||
+      lower.includes('ఆఫర్') ||
+      lower.includes('ప్రచారం') ||
+      lower.includes('పండగ') ||
+      lower.includes('ऑफर') ||
+      lower.includes('प्रचार') ||
+      lower.includes('मैसेज');
+
+    if (isMarketingQuery) {
+      const topItems = inventory.slice(0, 4);
+      const flyerPayload = {
+        title: `${shop.name} — Special Discount Week`,
+        subtitle: `Local Kirana Deals in ${shop.locality}`,
+        content: `Exclusive discounts on daily essentials:\n${topItems.map((i) => `• ${i.productName}: Special rate ₹${i.price}/-`).join('\n')}\nFree home delivery above ₹${shop.deliveryMinOrder || 200}. Call ${shop.phone}`,
+        shop,
+      };
+
+      if (wantsPDF) {
+        try {
+          this.executePDFDownload('custom_ai', flyerPayload);
+        } catch (e) {
+          console.error('Auto flyer PDF download error:', e);
+        }
+      }
+
+      const msgText = isTelugu
+        ? `📢 **Mana-AI జనరేటివ్ కిరాణా మార్కెటింగ్ & వాట్సాప్ ప్రచారం:**
+మీ **${shop.name}** కోసం కస్టమర్ల వాట్సాప్ గ్రూపులలో షేర్ చేయడానికి సిద్ధం చేసిన మెసేజ్:
+
+---
+🌟 **${shop.name} ప్రత్యేక ఆఫర్లు!** 🌟
+📍 *${shop.locality}, Hyderabad* (ఫోన్: ${shop.phone})
+
+ప్రియమైన కస్టమర్లకు నమస్కారం! ఈవారం మా వద్ద ప్రత్యేక హోల్‌సేల్ రిటైల్ ఆఫర్లు:
+${topItems.map((item) => `• **${item.productName}**: ₹${item.price} మాత్రమే!`).join('\n')}
+• ఉచిత హోమ్ డెలివరీ అందుబాటులో ఉంది (కనీస ఆర్డర్ ₹${shop.deliveryMinOrder || 200}).
+• కౌంటర్ లేదా ఆన్‌లైన్ ఆర్డర్ల కోసం వెంటనే కాల్ చేయండి!
+
+*${shop.name} — మీ నమ్మకమైన లోకల్ కిరాణా!* 🛒
+---
+
+${wantsPDF ? '✅ **ప్రింట్ చేసుకోగల మార్కెటింగ్ ఫ్లైయర్ PDF మీ డివైజ్‌లోకి డౌన్‌లోడ్ చేయబడింది!**' : '💡 *Tip: "దీనికి PDF పోస్టర్ ఇవ్వు" అని అడిగితే దుకాణంలో అతికించే కలర్ పోస్టర్ PDF డౌన్‌లోడ్ చేసుకోవచ్చు.*'}`
+        : isHindi
+        ? `📢 **Mana-AI जनरेटिव किराना मार्केटिंग एवं व्हाट्सएप प्रचार:**
+आपकी दुकान **${shop.name}** के लिए ग्राहकों के लिए व्हाट्सएप संदेश तैयार है:
+
+---
+🌟 **${shop.name} विशेष बचत सप्ताह!** 🌟
+📍 *${shop.locality}, Hyderabad* (फ़ोन: ${shop.phone})
+
+नमस्ते! इस हफ्ते हमारी दुकान पर विशेष रियायती कीमतें:
+${topItems.map((item) => `• **${item.productName}**: सिर्फ ₹${item.price}/-`).join('\n')}
+• मुफ़्त होम डिलीवरी उपलब्ध (न्यूनतम आर्डर ₹${shop.deliveryMinOrder || 200})।
+• ऑर्डर के लिए तुरंत कॉल करें: ${shop.phone}
+---
+
+${wantsPDF ? '✅ **दुकान प्रचार पोस्टर PDF आपके डिवाइस में डाउनलोड हो गया है!**' : '💡 *टिप: "पोस्टर PDF दो" कहें और प्रिंट करने योग्य PDF प्राप्त करें।*'}`
+        : `📢 **Mana-AI Generative Kirana Marketing Campaign:**
+Here is an optimized WhatsApp promotional message ready to broadcast to your customers in **${shop.locality}**:
+
+---
+🌟 **${shop.name} Weekly Fresh Deals!** 🌟
+📍 *${shop.locality}, Hyderabad* (Phone: ${shop.phone})
+
+Dear Valued Customers, enjoy direct Kirana discounts on household essentials this week:
+${topItems.map((item) => `• **${item.productName}**: Special Price ₹${item.price}/-`).join('\n')}
+• Quick doorstep delivery available on orders above ₹${shop.deliveryMinOrder || 200}.
+• WhatsApp or call ${shop.phone} to place your order!
+
+*${shop.name} — Always at your service.* 🛒
+---
+
+${wantsPDF ? '✅ **Printable Marketing Flyer PDF has been downloaded to your device!**' : '💡 *Tip: Ask "Give me a PDF flyer" to download a printable promotional counter poster.*'}`;
+
+      return {
+        id: `ai-${Date.now()}`,
+        sender: 'assistant',
+        text: msgText,
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        actionCard: {
+          type: 'pdf_download',
+          title: isTelugu
+            ? 'దుకాణం మార్కెటింగ్ & వాట్సాప్ ఆఫర్ ఫ్లైయర్ PDF'
+            : isHindi
+            ? 'दुकान प्रचार एवं व्हाट्सएप पोस्टर PDF'
+            : 'Store Marketing & Promotional Flyer PDF',
+          description: isTelugu
+            ? `${shop.name} ఆఫర్లు మరియు ఉత్పత్తుల ప్రచార పోస్టర్`
+            : `${shop.name} weekly promotional flyer`,
+          buttonLabel: isTelugu
+            ? 'డౌన్‌లోడ్ మార్కెటింగ్ ఫ్లైయర్ PDF'
+            : isHindi
+            ? 'डाउनलोड प्रचार पोस्टर PDF'
+            : 'Download Marketing Flyer PDF',
+          pdfAction: 'custom_ai',
+          pdfPayload: flyerPayload,
+        },
+      };
+    }
+
+    // 5. WHOLESALER REORDER INTELLIGENCE & PURCHASE ORDER
+    const isReorderQuery =
+      lower.includes('reorder') ||
+      lower.includes('wholesaler') ||
+      lower.includes('supplier') ||
+      lower.includes('purchase order') ||
+      lower.includes('కొత్త ఆర్డర్') ||
+      lower.includes('సరుకులు తేవాలి') ||
+      lower.includes('होलसेलर') ||
+      lower.includes('सप्लायर');
+
+    if (isReorderQuery) {
+      const lowStock = inventory.filter((i) => i.quantity <= i.minStockLevel || i.status === 'low_stock');
+      const itemsToOrder = lowStock.length > 0 ? lowStock : inventory.slice(0, 3);
+      const estCapital = itemsToOrder.reduce((sum, i) => sum + 10 * Math.round(i.price * 0.8), 0);
+      const estProfit = itemsToOrder.reduce((sum, i) => sum + 10 * Math.round(i.price * 0.2), 0);
+
+      const reorderPayload = {
+        inventory: itemsToOrder,
+        shop,
+        title: `${shop.name} — Wholesaler Reorder Purchase Sheet`,
+        options: { periodSubtitle: 'Immediate Wholesaler Dispatch Required' },
+      };
+
+      if (wantsPDF) {
+        try {
+          this.executePDFDownload('stock_audit', reorderPayload);
+        } catch (e) {
+          console.error('Auto reorder PDF download error:', e);
+        }
+      }
+
+      const msgText = isTelugu
+        ? `📋 **Mana-AI హోల్‌సేలర్ రీ-ఆర్డర్ విశ్లేషణ:**
+మీ ఇన్వెంటరీ నిల్వలను పరిశీలించగా, వెంటనే హోల్‌సేలర్ నుండి తెప్పించాల్సిన ముఖ్య సరుకులు:
+
+${itemsToOrder.map((i) => `• **${i.productName}**: సిఫార్సు ఆర్డర్: **15 ${i.unit}** (ప్రస్తుతం: ${i.quantity} ${i.unit} మాత్రమే ఉంది)`).join('\n')}
+
+💰 **ఆర్థిక అంచనా:**
+• అవసరమైన పెట్టుబడి (Wholesale Cost): **₹${estCapital.toLocaleString('en-IN')}**
+• తిరిగి అమ్మినప్పుడు వచ్చే నికర లాభం: **₹${estProfit.toLocaleString('en-IN')}** (~20% మార్జిన్)
+
+${wantsPDF ? '✅ **హోల్‌సేలర్ పర్చేజ్ ఆర్డర్ PDF మీ డివైజ్‌లోకి డౌన్‌లోడ్ చేయబడింది!**' : '💡 *Tip: "హోల్‌సేలర్ ఆర్డర్ PDF ఇవ్వు" అని అడిగితే సప్లయర్‌కు పంపే ప్రింటబుల్ షీట్ డౌన్‌లోడ్ అవుతుంది.*'}`
+        : isHindi
+        ? `📋 **Mana-AI होलसेलर री-ऑर्डर एवं खरीद योजना:**
+कम स्टॉक वाले सामानों का विश्लेषण:
+
+${itemsToOrder.map((i) => `• **${i.productName}**: सुझाई गई मात्रा: **15 ${i.unit}** (वर्तमान स्टॉक: ${i.quantity} ${i.unit})`).join('\n')}
+
+💰 **अनुमानित लागत एवं मुनाफा:**
+• होलसेल खरीद लागत: **₹${estCapital.toLocaleString('en-IN')}**
+• अपेक्षित शुद्ध मुनाफा: **₹${estProfit.toLocaleString('en-IN')}** (20% लाभ)
+
+${wantsPDF ? '✅ **होलसेलर परचेज ऑर्डर PDF डाउनलोड हो गया है!**' : '💡 *टिप: "होलसेलर PDF दो" कहें और सप्लायर शीट डाउनलोड करें।*'}`
+        : `📋 **Mana-AI Wholesaler Purchase Order & Restock Plan:**
+Based on live stock depletion rates, here are the priority items to reorder from your distributor:
+
+${itemsToOrder.map((i) => `• **${i.productName}**: Recommended Order: **15 ${i.unit}** (Current stock: ${i.quantity} ${i.unit})`).join('\n')}
+
+💰 **Financial Breakdown:**
+• Estimated Wholesale Capital Required: **₹${estCapital.toLocaleString('en-IN')}**
+• Projected Gross Margin on Sale: **₹${estProfit.toLocaleString('en-IN')}** (~20% margin)
+
+${wantsPDF ? '✅ **Wholesaler Purchase Order PDF has been downloaded to your device!**' : '💡 *Tip: Say "Give me wholesaler reorder PDF" to generate a distributor-ready purchase invoice.*'}`;
+
+      return {
+        id: `ai-${Date.now()}`,
+        sender: 'assistant',
+        text: msgText,
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        actionCard: {
+          type: 'pdf_download',
+          title: isTelugu
+            ? 'హోల్‌సేలర్ రీ-ఆర్డర్ & సప్లయర్ షీట్ PDF'
+            : isHindi
+            ? 'होलसेलर खरीद आर्डर PDF'
+            : 'Wholesaler Reorder Purchase Sheet PDF',
+          description: isTelugu
+            ? `${itemsToOrder.length} తక్కువ స్టాక్ ఉన్న సరుకుల కొనుగోలు నివేదిక`
+            : `Purchase order sheet for ${itemsToOrder.length} restocking items`,
+          buttonLabel: isTelugu
+            ? 'డౌన్‌లోడ్ హోల్‌సేలర్ ఆర్డర్ PDF'
+            : isHindi
+            ? 'डाउनलोड होलसेलर आर्डर PDF'
+            : 'Download Reorder Sheet PDF',
+          pdfAction: 'stock_audit',
+          pdfPayload: reorderPayload,
+        },
+      };
+    }
+
+    // 6. PROFIT STRATEGY & BUSINESS GROWTH ADVICE
+    const isStrategyQuery =
+      lower.includes('strategy') ||
+      lower.includes('profit') ||
+      lower.includes('margin') ||
+      lower.includes('increase sales') ||
+      lower.includes('growth') ||
+      lower.includes('advice') ||
+      lower.includes('suggest') ||
+      lower.includes('సలహా') ||
+      lower.includes('లాభం') ||
+      lower.includes('ఎలా పెంచాలి') ||
+      lower.includes('मुनाफा') ||
+      lower.includes('सलाह');
+
+    if (isStrategyQuery) {
+      const msgText = isTelugu
+        ? `💡 **Mana-AI కిరాణా వ్యాపార వృద్ధి & లాభాల పెంపు సలహాలు:**
+మీ **${shop.name}** అమ్మకాలను మరియు నికర లాభాన్ని పెంచడానికి 3 ముఖ్య వ్యూహాలు:
+
+1. **మార్జిన్ కేటగిరీ ఆప్టిమైజేషన్:**
+   - కిరాణా పప్పులు/నూనెలు: 8-12% మార్జిన్ (ఫాస్ట్ రొటేషన్)
+   - ఎలక్ట్రికల్ బల్బులు & స్విచ్‌లు: **32-40% మార్జిన్** (అత్యధిక లాభం — కౌంటర్ ముందు డిస్‌ప్లే చేయండి)
+   - సబ్బులు & పర్సనల్ కేర్: 18-22% మార్జిన్
+2. **కాంబో ప్యాక్ అమ్మకాలు:**
+   - "వంట నూనె + 1kg ఉప్పు + టీ పొడి" కాంబో ప్యాక్‌గా ₹5 తక్కువతో ఆఫర్ చేస్తే వాల్యూమ్ సేల్స్ 25% పెరుగుతాయి.
+3. **ఖాతా రికవరీ & వర్కింగ్ క్యాపిటల్:**
+   - ₹500 దాటిన కస్టమర్లకు ప్రతి ఆదివారం వాట్సాప్ స్టేట్‌మెంట్ పంపడం ద్వారా 70% బకాయిలు 3 రోజుల్లో వసూలవుతాయి.
+
+📄 *పూర్తి స్టోర్ ఫైనాన్షియల్ ఆడిట్ PDF రిపోర్టు క్రింద అందుబాటులో ఉంది:*`
+        : isHindi
+        ? `💡 **Mana-AI किराना व्यापार वृद्धि एवं मुनाफा रणनीति:**
+आपकी दुकान **${shop.name}** का मुनाफा बढ़ाने के लिए 3 सुझाव:
+
+1. **मार्जिन रणनीति:**
+   - दाल/तेल: 8-12% मार्जिन (तेज़ बिक्री)
+   - बल्ब व इलेक्ट्रिकल सामान: **32-40% उच्च मार्जिन** (दुकान के काउंटर पर प्रदर्शित करें)
+   - साबुन व प्रसाधन: 18-22% मार्जिन
+2. **कॉम्बो ऑफर:**
+   - कुकिंग ऑयल + नमक + चाय पत्ती का कॉम्बो पैक बनाकर मासिक बिक्री 25% बढ़ाएं।
+3. **खाता वसूली:**
+   - ₹500 से अधिक बकायेदारों को व्हाट्सएप पर सीधा स्टेटमेंट भेजें।`
+        : `💡 **Mana-AI Kirana Growth & Margin Optimization Strategy:**
+Here are 3 tailored strategies to maximize profitability for **${shop.name}**:
+
+1. **Category Margin Balancing:**
+   - Groceries & Cooking Oil: ~8-12% margin (fast capital turnover)
+   - Electrical & Hardware (LED Bulbs, Switches): **30-40% margin** (Keep visible directly on checkout shelf)
+   - Personal Care & Soaps: ~18-22% margin
+2. **High-Velocity Combo Bundles:**
+   - Offer a "Monthly Essentials Pack" (1L Sunflower Oil + 1kg Tata Salt + Red Label Tea) with a modest ₹10 bundle discount to increase average basket size.
+3. **Khata Cycle Discipline:**
+   - Send polite digital WhatsApp statements to customers with dues > ₹500 every alternate weekend to maintain healthy working capital.`;
+
+      const auditPayload = {
+        shop,
+        totalSales: transactions.reduce((sum, t) => sum + t.amount, 0) + 2420,
+        totalExpenses: expenses.reduce((sum, e) => sum + e.amount, 0) + 420,
+        netProfit: (transactions.reduce((sum, t) => sum + t.amount, 0) + 2420) - (expenses.reduce((sum, e) => sum + e.amount, 0) + 420),
+        totalKhataDue: customers.reduce((sum, c) => sum + c.khataBalance, 0),
+        totalOrders: orders.length,
+        recentSales: transactions,
+        expenseBreakdown: [],
+      };
+
+      return {
+        id: `ai-${Date.now()}`,
+        sender: 'assistant',
+        text: msgText,
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        actionCard: {
+          type: 'pdf_download',
+          title: isTelugu
+            ? 'స్టోర్ గ్రోత్ & ఫైనాన్షియల్ ఆడిట్ PDF'
+            : 'Store Growth & Financial Audit PDF',
+          description: isTelugu
+            ? 'వ్యాపార లాభాల విశ్లేషణ మరియు ఆడిట్ రిపోర్ట్'
+            : 'Comprehensive profitability and growth assessment',
+          buttonLabel: isTelugu
+            ? 'డౌన్‌లోడ్ బిజినెస్ ఆడిట్ PDF'
+            : 'Download Business Audit PDF',
+          pdfAction: 'sales_report',
+          pdfPayload: auditPayload,
+        },
+      };
+    }
+
+    // 7. GENERAL FALLBACK (If PDF is requested even without explicit category, give full audit!)
     if (wantsPDF) {
       const todayTotal = transactions.reduce((sum, t) => sum + t.amount, 0) + 2420;
       const totalInventoryValue = inventory.reduce((sum, i) => sum + i.quantity * i.price, 0);
+      const auditPayload = { inventory, shop, title: `${shop.name} Complete Operations Report` };
+
+      try {
+        this.executePDFDownload('stock_audit', auditPayload);
+      } catch (e) {
+        console.error('Auto PDF fallback error:', e);
+      }
 
       const msgText = isTelugu
         ? `📄 **Mana-AI వ్యాపార నివేదిక సిద్ధం చేయబడింది:**
-మీరు కోరిన పూర్తి స్టోర్ ఇన్వెంటరీ మరియు సేల్స్ ఆడిట్ రిపోర్టును PDF రూపంలో తయారు చేసాము.
+మీరు కోరిన పూర్తి స్టోర్ ఇన్వెంటరీ మరియు సేల్స్ ఆడిట్ రిపోర్టును PDF రూపంలో తయారు చేసి మీ డివైజ్‌లోకి డౌన్‌లోడ్ చేసాము.
 • స్టోర్: **${shop.name}** (${shop.locality}, Hyderabad)
 • మొత్తం సరుకులు: **${inventory.length} రకాలు** (విలువ: ₹${totalInventoryValue.toLocaleString('en-IN')})
 • నేటి అమ్మకాలు: **₹${todayTotal.toLocaleString('en-IN')}**
 
-క్రింది బటన్ నొక్కి డౌన్‌లోడ్ చేసుకోండి:`
+క్రింది బటన్ నొక్కి మళ్ళీ కూడా డౌన్‌లోడ్ చేసుకోవచ్చు:`
         : isHindi
         ? `📄 **Mana-AI दुकान रिपोर्ट तैयार है:**
-आपकी दुकान **${shop.name}** (${shop.locality}, Hyderabad) का पूरा स्टॉक और बिक्री ऑडिट PDF तैयार है।
+आपकी दुकान **${shop.name}** (${shop.locality}, Hyderabad) का पूरा स्टॉक और बिक्री ऑडिट PDF तैयार होकर आपके डिवाइस में डाउनलोड हो गया है।
 • कुल सामान: **${inventory.length} प्रकार** (कुल मूल्य: ₹${totalInventoryValue.toLocaleString('en-IN')})
 • आज की बिक्री: **₹${todayTotal.toLocaleString('en-IN')}**
 
-नीचे दिए गए बटन पर क्लिक करके PDF डाउनलोड करें:`
+नीचे दिए गए बटन पर क्लिक करके पुनः डाउनलोड करें:`
         : `📄 **Mana-AI Store Report Prepared:**
-I have compiled the complete Store Operations, Stock Valuation, and Sales Summary into an official PDF document for **${shop.name}**.
+I have compiled and downloaded the complete Store Operations, Stock Valuation, and Sales Summary PDF document for **${shop.name}**.
 
-Click below to download your document:`;
+Click below to re-download your document:`;
 
       return {
         id: `ai-${Date.now()}`,
@@ -989,7 +1395,7 @@ Click below to download your document:`;
             ? 'डाउनलोड पूरी PDF रिपोर्ट'
             : 'Download Complete PDF Report',
           pdfAction: 'stock_audit',
-          pdfPayload: { inventory, shop, title: `${shop.name} Complete Operations Report` },
+          pdfPayload: auditPayload,
         },
       };
     }
