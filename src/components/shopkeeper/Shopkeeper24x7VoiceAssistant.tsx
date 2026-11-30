@@ -497,14 +497,17 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
       const allOrders = storage.getOrders(shop.id);
       setOrders(allOrders);
 
-      // Check for an actionable order (request_sent > shop_accepted > preparing > ready)
-      const pendingOrder = allOrders.find(
-        (o) =>
-          o.status === 'request_sent' ||
-          o.status === 'shop_accepted' ||
-          o.status === 'preparing' ||
-          o.status === 'ready'
-      );
+      // Check for an actionable order prioritizing new incoming request_sent first, newest first
+      const newIncomingOrders = allOrders.filter((o) => o.status === 'request_sent');
+      const pendingOrder =
+        newIncomingOrders.length > 0
+          ? newIncomingOrders[0]
+          : allOrders.find(
+              (o) =>
+                o.status === 'shop_accepted' ||
+                o.status === 'preparing' ||
+                o.status === 'ready'
+            );
 
       if (pendingOrder) {
         setActiveVoiceOrder(pendingOrder);

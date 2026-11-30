@@ -7,6 +7,7 @@ import {
   Transaction,
   KhataTransaction,
   OrderStatus,
+  DeliveryPartner,
 } from '../types';
 import {
   INITIAL_SHOPS,
@@ -16,7 +17,9 @@ import {
   INITIAL_EXPENSES,
   INITIAL_TRANSACTIONS,
   INITIAL_KHATA,
+  INITIAL_DELIVERY_PARTNERS,
 } from '../data/mockData';
+import { qrService } from './qrService';
 
 const STORAGE_KEYS = {
   SHOPS: 'vyaparai_shops_v1',
@@ -27,6 +30,7 @@ const STORAGE_KEYS = {
   TRANSACTIONS: 'vyaparai_transactions_v1',
   KHATA: 'vyaparai_khata_v1',
   CURRENT_LOCATION: 'vyaparai_location_v1',
+  DELIVERY_PARTNERS: 'vyaparai_delivery_partners_v1',
 };
 
 class StorageService {
@@ -65,6 +69,9 @@ class StorageService {
     if (!localStorage.getItem(STORAGE_KEYS.KHATA)) {
       localStorage.setItem(STORAGE_KEYS.KHATA, JSON.stringify(INITIAL_KHATA));
     }
+    if (!localStorage.getItem(STORAGE_KEYS.DELIVERY_PARTNERS)) {
+      localStorage.setItem(STORAGE_KEYS.DELIVERY_PARTNERS, JSON.stringify(INITIAL_DELIVERY_PARTNERS));
+    }
     if (!localStorage.getItem(STORAGE_KEYS.CURRENT_LOCATION)) {
       localStorage.setItem(STORAGE_KEYS.CURRENT_LOCATION, JSON.stringify({
         city: 'Hyderabad',
@@ -72,6 +79,14 @@ class StorageService {
         landmark: 'Near Rythu Bazaar, Lingampally',
       }));
     }
+
+    // Auto-migrate orders to include IMP-101, 102, 103, 104 with proper statuses if using legacy LS-1024
+    try {
+      const ordersData = localStorage.getItem(STORAGE_KEYS.ORDERS);
+      if (ordersData && ordersData.includes('LS-1024')) {
+        localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(INITIAL_ORDERS));
+      }
+    } catch {}
 
     // Auto-migrate from old Vijayawada data to Hyderabad Lingampally & BHEL
     try {
@@ -230,6 +245,28 @@ class StorageService {
     this.notify();
   }
 
+  // DELIVERY PARTNERS
+  public getDeliveryPartners(): DeliveryPartner[] {
+    try {
+      const data = localStorage.getItem(STORAGE_KEYS.DELIVERY_PARTNERS);
+      return data ? JSON.parse(data) : INITIAL_DELIVERY_PARTNERS;
+    } catch {
+      return INITIAL_DELIVERY_PARTNERS;
+    }
+  }
+
+  public getDeliveryPartnerById(id: string): DeliveryPartner | undefined {
+    return this.getDeliveryPartners().find((p) => p.id === id);
+  }
+
+  public updatePartnerStatus(partnerId: string, status: 'available' | 'busy' | 'offline') {
+    const partners = this.getDeliveryPartners().map((p) =>
+      p.id === partnerId ? { ...p, status } : p
+    );
+    localStorage.setItem(STORAGE_KEYS.DELIVERY_PARTNERS, JSON.stringify(partners));
+    this.notify();
+  }
+
   // ORDERS
   public getOrders(shopId?: string): Order[] {
     try {
@@ -241,18 +278,46 @@ class StorageService {
     }
   }
 
+  public getNewOrders(shopId?: string): Order[] {
+    return this.getOrders(shopId).filter((o) => o.status === 'request_sent');
+  }
+
+  public getActiveOrders(shopId?: string): Order[] {
+    const activeStatuses: OrderStatus[] = [
+      'shop_accepted',
+      'preparing',
+      'ready',
+      'waiting_for_partner',
+      'partner_assigned',
+      'picked_up',
+      'out_for_delivery',
+    ];
+    return this.getOrders(shopId).filter((o) => activeStatuses.includes(o.status));
+  }
+
+  public getCompletedOrders(shopId?: string): Order[] {
+    return this.getOrders(shopId).filter((o) => o.status === 'completed');
+  }
+
   public getOrderById(id: string): Order | undefined {
     return this.getOrders().find((o) => o.id === id || o.orderNumber === id);
   }
 
   public addOrder(orderData: Omit<Order, 'id' | 'orderNumber' | 'createdAt'>): Order {
     const all = this.getOrders();
-    const orderNumber = `LS-${Math.floor(1000 + Math.random() * 9000)}`;
+    const orderNumber = `IMP-${Math.floor(100 + Math.random() * 900)}`;
     const newOrder: Order = {
       ...orderData,
       id: `ord-${Date.now()}`,
       orderNumber,
       createdAt: 'Just now',
+      statusHistory: [
+        {
+          status: orderData.status || 'request_sent',
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          note: 'Customer order placed',
+        },
+      ],
     };
     all.unshift(newOrder);
     localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(all));
@@ -272,6 +337,262 @@ class StorageService {
 
     this.notify();
     return newOrder;
+  }
+
+  public acceptOrder(orderId: string): Order | undefined {
+    let updated: Order | undefined;
+    const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const all = this.getOrders().map((order) => {
+      if (order.id === orderId || order.orderNumber === orderId) {
+        const history = order.statusHistory ? [...order.statusHistory] : [];
+        history.push({ status: 'shop_accepted', timestamp: nowTime, note: 'Order accepted by shopkeeper' });
+        updated = {
+          ...order,
+          status: 'shop_accepted',
+          acceptedAt: nowTime,
+          estimatedTime: 'Order Confirmed: Items available',
+          statusHistory: history,
+          lastUpdatedStatus: nowTime,
+        };
+        return updated;
+      }
+      return order;
+    });
+    localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(all));
+    this.notify();
+    return updated;
+  }
+
+  public startPackingOrder(orderId: string, durationMinutes: number = 5): Order | undefined {
+    let updated: Order | undefined;
+    const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const deadline = Date.now() + durationMinutes * 60 * 1000;
+    const all = this.getOrders().map((order) => {
+      if (order.id === orderId || order.orderNumber === orderId) {
+        const history = order.statusHistory ? [...order.statusHistory] : [];
+        history.push({ status: 'preparing', timestamp: nowTime, note: `Packing started (${durationMinutes} mins timer)` });
+        updated = {
+          ...order,
+          status: 'preparing',
+          prepDurationMinutes: durationMinutes,
+          prepDeadline: deadline,
+          packingStartTime: new Date().toISOString(),
+          packingStartedAt: nowTime,
+          estimatedTime: `Packing in progress (${durationMinutes} mins)`,
+          statusHistory: history,
+          lastUpdatedStatus: nowTime,
+        };
+        return updated;
+      }
+      return order;
+    });
+    localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(all));
+    this.notify();
+    return updated;
+  }
+
+  public markOrderReady(orderId: string): Order | undefined {
+    let updated: Order | undefined;
+    const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const all = this.getOrders().map((order) => {
+      if (order.id === orderId || order.orderNumber === orderId) {
+        const history = order.statusHistory ? [...order.statusHistory] : [];
+        history.push({ status: 'ready', timestamp: nowTime, note: 'Order packed and ready for delivery partner' });
+        updated = {
+          ...order,
+          status: 'ready',
+          readyAt: nowTime,
+          waitingPartnerStartTime: Date.now(),
+          estimatedTime: 'Packed & ready. Waiting for delivery partner',
+          statusHistory: history,
+          lastUpdatedStatus: nowTime,
+        };
+        return updated;
+      }
+      return order;
+    });
+    localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(all));
+    this.notify();
+    return updated;
+  }
+
+  public assignDeliveryPartner(orderId: string, partnerId: string): Order | undefined {
+    const partner = this.getDeliveryPartnerById(partnerId);
+    if (!partner) return undefined;
+    let updated: Order | undefined;
+    const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+    const all = this.getOrders().map((order) => {
+      if (order.id === orderId || order.orderNumber === orderId) {
+        const history = order.statusHistory ? [...order.statusHistory] : [];
+        history.push({
+          status: 'partner_assigned',
+          timestamp: nowTime,
+          note: `Delivery partner ${partner.name} assigned`,
+        });
+        updated = {
+          ...order,
+          status: 'partner_assigned',
+          deliveryPartner: {
+            partnerId: partner.id,
+            partnerName: partner.name,
+            partnerPhone: partner.phone,
+            vehicle: partner.vehicle,
+            vehicleNumber: partner.vehicleNumber,
+            status: 'assigned',
+            assignedAt: nowTime,
+          },
+          partnerAssignedAt: nowTime,
+          estimatedTime: `Partner ${partner.name} arriving at store`,
+          statusHistory: history,
+          lastUpdatedStatus: nowTime,
+        };
+        return updated;
+      }
+      return order;
+    });
+
+    this.updatePartnerStatus(partnerId, 'busy');
+    localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(all));
+    this.notify();
+    return updated;
+  }
+
+  public markPartnerArrived(orderId: string): Order | undefined {
+    let updated: Order | undefined;
+    const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const all = this.getOrders().map((order) => {
+      if (order.id === orderId || order.orderNumber === orderId) {
+        const partner = order.deliveryPartner
+          ? { ...order.deliveryPartner, status: 'arrived' as const, arrivedAt: nowTime }
+          : undefined;
+        updated = {
+          ...order,
+          deliveryPartner: partner,
+          estimatedTime: `Delivery partner arrived at store`,
+          lastUpdatedStatus: nowTime,
+        };
+        return updated;
+      }
+      return order;
+    });
+    localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(all));
+    this.notify();
+    return updated;
+  }
+
+  public handOverOrder(orderId: string): Order | undefined {
+    let updated: Order | undefined;
+    const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const all = this.getOrders().map((order) => {
+      if (order.id === orderId || order.orderNumber === orderId) {
+        const history = order.statusHistory ? [...order.statusHistory] : [];
+        history.push({ status: 'out_for_delivery', timestamp: nowTime, note: 'Order handed over to delivery partner' });
+        const partner = order.deliveryPartner
+          ? { ...order.deliveryPartner, status: 'out_for_delivery' as const, pickedUpAt: nowTime }
+          : undefined;
+        updated = {
+          ...order,
+          status: 'out_for_delivery',
+          deliveryPartner: partner,
+          estimatedTime: 'Out for delivery! On the way 🛵',
+          statusHistory: history,
+          lastUpdatedStatus: nowTime,
+        };
+        return updated;
+      }
+      return order;
+    });
+    localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(all));
+    this.notify();
+    return updated;
+  }
+
+  public completeOrder(
+    orderId: string,
+    paymentMethod: 'cash' | 'upi' | 'qr' = 'cash',
+    qrDataUrl?: string
+  ): Order | undefined {
+    let updated: Order | undefined;
+    const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const all = this.getOrders().map((order) => {
+      if (order.id === orderId || order.orderNumber === orderId) {
+        const history = order.statusHistory ? [...order.statusHistory] : [];
+        history.push({ status: 'completed', timestamp: nowTime, note: 'Order delivered and payment verified' });
+
+        if (order.deliveryPartner?.partnerId) {
+          this.updatePartnerStatus(order.deliveryPartner.partnerId, 'available');
+        }
+
+        updated = {
+          ...order,
+          status: 'completed',
+          paymentMethod,
+          paymentStatus: 'completed',
+          paymentVerified: true,
+          paidAmount: order.total,
+          completedAt: nowTime,
+          deliveredAt: nowTime,
+          estimatedTime: 'Order Delivered / Received ✅',
+          qrReference: order.qrReference || `IMPULX-${order.orderNumber}-VERIFIED`,
+          qrCodeDataUrl: qrDataUrl || order.qrCodeDataUrl,
+          statusHistory: history,
+          lastUpdatedStatus: nowTime,
+        };
+        return updated;
+      }
+      return order;
+    });
+
+    localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(all));
+
+    // Record sales transaction
+    if (updated) {
+      this.addTransaction({
+        shopId: updated.shopId,
+        date: 'Today',
+        type: paymentMethod === 'cash' ? 'cash' : 'upi',
+        customerName: updated.customerName,
+        amount: updated.total,
+        itemsSummary: updated.items.map((i) => `${i.quantity}x ${i.productName}`).join(', '),
+      });
+    }
+
+    this.notify();
+    return updated;
+  }
+
+  public rejectOrder(orderId: string, reason?: string): Order | undefined {
+    let updated: Order | undefined;
+    const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const all = this.getOrders().map((order) => {
+      if (order.id === orderId || order.orderNumber === orderId) {
+        const history = order.statusHistory ? [...order.statusHistory] : [];
+        history.push({ status: 'rejected', timestamp: nowTime, note: reason || 'Order rejected by shopkeeper' });
+        updated = {
+          ...order,
+          status: 'rejected',
+          statusNotes: reason || 'Item out of stock / Store busy',
+          estimatedTime: 'Cancelled by store',
+          statusHistory: history,
+          lastUpdatedStatus: nowTime,
+        };
+        // Restore stock
+        order.items.forEach((item) => {
+          const found = this.getInventory(order.shopId).find(
+            (inv) => inv.productName.toLowerCase().includes(item.productName.toLowerCase())
+          );
+          if (found) {
+            this.adjustStock(found.id, item.quantity);
+          }
+        });
+        return updated;
+      }
+      return order;
+    });
+    localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(all));
+    this.notify();
+    return updated;
   }
 
   public updateOrderStatus(
@@ -375,6 +696,50 @@ class StorageService {
     } catch {
       return INITIAL_KHATA;
     }
+  }
+
+  public getCustomerPaidTransactions(shopId?: string, customerId?: string): KhataTransaction[] {
+    return this.getKhata(shopId, customerId).filter(
+      (tx) => tx.credit > 0 || tx.paymentStatus === 'paid'
+    );
+  }
+
+  public getCustomerDueTransactions(shopId?: string, customerId?: string): KhataTransaction[] {
+    return this.getKhata(shopId, customerId).filter(
+      (tx) => tx.debit > 0 && tx.paymentStatus !== 'paid'
+    );
+  }
+
+  public recordKhataPayment(
+    shopId: string,
+    customerId: string,
+    amount: number,
+    paymentMethod: 'cash' | 'upi' | 'qr' | 'bank_transfer' = 'upi',
+    notes?: string
+  ): KhataTransaction {
+    const customer = this.getCustomerById(customerId);
+    const customerName = customer ? customer.name : 'Valued Customer';
+    const previousBalance = customer ? customer.khataBalance : 0;
+    const remainingBalance = Math.max(0, previousBalance - amount);
+    const receiptNumber = `REC-${Date.now().toString().slice(-6)}`;
+
+    const newTx = this.addKhataTransaction({
+      shopId,
+      customerId,
+      customerName,
+      date: 'Today',
+      itemDescription: `Payment Received (${paymentMethod.toUpperCase()}) - ${receiptNumber}`,
+      debit: 0,
+      credit: amount,
+      previousBalance,
+      remainingBalance,
+      paymentMethod,
+      paymentStatus: 'paid',
+      receiptNumber,
+      notes: notes || `Direct settlement received via ${paymentMethod.toUpperCase()}`,
+    });
+
+    return newTx;
   }
 
   public addKhataTransaction(entry: Omit<KhataTransaction, 'id'>): KhataTransaction {
@@ -588,6 +953,7 @@ class StorageService {
     localStorage.setItem(STORAGE_KEYS.EXPENSES, JSON.stringify(INITIAL_EXPENSES));
     localStorage.setItem(STORAGE_KEYS.TRANSACTIONS, JSON.stringify(INITIAL_TRANSACTIONS));
     localStorage.setItem(STORAGE_KEYS.KHATA, JSON.stringify(INITIAL_KHATA));
+    localStorage.setItem(STORAGE_KEYS.DELIVERY_PARTNERS, JSON.stringify(INITIAL_DELIVERY_PARTNERS));
     this.notify();
   }
 }

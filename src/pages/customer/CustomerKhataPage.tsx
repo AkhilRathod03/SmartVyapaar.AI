@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Link } from 'react-router-dom';
+import { useSearchParams, Link } from 'react-router-dom';
 import {
   BookOpen,
   ArrowRight,
@@ -15,24 +15,47 @@ import {
   Share2,
   Clock,
   Sparkles,
+  Download,
+  Receipt,
+  ArrowDownLeft,
+  ArrowUpRight,
 } from 'lucide-react';
 import { storage } from '../../services/storageService';
+import { qrService } from '../../services/qrService';
+import { pdfService } from '../../services/pdfService';
 import { Customer, KhataTransaction, Shop } from '../../types';
 import { useLanguage } from '../../context/LanguageContext';
 
 export const CustomerKhataPage: React.FC = () => {
   const { language, t } = useLanguage();
+  const [searchParams] = useSearchParams();
+  const customerParam = searchParams.get('customer');
+
   const [customers, setCustomers] = useState<Customer[]>(() => storage.getCustomers());
-  const [selectedCustomerId, setSelectedCustomerId] = useState<string>('cust-1'); // Default to Ramesh Kumar
+  const [selectedCustomerId, setSelectedCustomerId] = useState<string>(
+    customerParam || 'cust-1'
+  );
   const [khataRecords, setKhataRecords] = useState<KhataTransaction[]>([]);
   const [shops, setShops] = useState<Shop[]>(() => storage.getShops());
 
-  // Modal states for UPI QR code & Payment Simulation
-  const [activeQrShop, setActiveQrShop] = useState<{ shop: Shop; balance: number } | null>(null);
-  const [paymentSuccessMsg, setPaymentSuccessMsg] = useState<string | null>(null);
-  const [settleAmount, setSettleAmount] = useState<number>(0);
+  // Segregated Tab: 'all' | 'due' | 'paid'
+  const [activeTab, setActiveTab] = useState<'due' | 'paid' | 'all'>('due');
 
-  const activeCustomer = customers.find((c) => c.id === selectedCustomerId) || customers[0];
+  // Customer Khata QR Code
+  const [customerQRDataUrl, setCustomerQRDataUrl] = useState<string>('');
+  const [showQRModal, setShowQRModal] = useState(false);
+
+  // Settlement Modal
+  const [showPaymentModal, setShowPaymentModal] = useState(false);
+  const [selectedShopForPayment, setSelectedShopForPayment] = useState<Shop | null>(null);
+  const [paymentAmount, setPaymentAmount] = useState<number>(0);
+  const [paymentMethod, setPaymentMethod] = useState<'upi' | 'cash' | 'bank_transfer'>('upi');
+  const [paymentSuccessMsg, setPaymentSuccessMsg] = useState<string | null>(null);
+
+  const activeCustomer =
+    customers.find((c) => c.id === selectedCustomerId) || customers[0];
+
+  const primaryShop = shops[0] || storage.getShops()[0];
 
   const refreshData = () => {
     setCustomers(storage.getCustomers());
@@ -43,58 +66,80 @@ export const CustomerKhataPage: React.FC = () => {
   };
 
   useEffect(() => {
+    if (customerParam) {
+      setSelectedCustomerId(customerParam);
+    }
+  }, [customerParam]);
+
+  useEffect(() => {
     refreshData();
     const unsub = storage.subscribe(refreshData);
     return () => unsub();
   }, [selectedCustomerId, activeCustomer?.id]);
 
-  // Group khata records by shop
-  const recordsByShop: Record<string, KhataTransaction[]> = {};
-  khataRecords.forEach((rec) => {
-    if (!recordsByShop[rec.shopId]) {
-      recordsByShop[rec.shopId] = [];
+  // Generate Customer Khata QR
+  useEffect(() => {
+    let active = true;
+    if (activeCustomer) {
+      qrService.generateCustomerKhataQR(activeCustomer.id).then((res) => {
+        if (active) setCustomerQRDataUrl(res.dataUrl);
+      });
     }
-    recordsByShop[rec.shopId].push(rec);
-  });
+    return () => {
+      active = false;
+    };
+  }, [activeCustomer?.id]);
 
-  // Calculate total owed and total paid
+  // Segregated lists
+  const dueTransactions = khataRecords.filter((r) => r.debit > 0 && r.paymentStatus !== 'paid');
+  const paidTransactions = khataRecords.filter((r) => r.credit > 0 || r.paymentStatus === 'paid');
+
+  const displayedTransactions =
+    activeTab === 'due'
+      ? dueTransactions
+      : activeTab === 'paid'
+      ? paidTransactions
+      : khataRecords;
+
   const totalDebit = khataRecords.reduce((sum, r) => sum + r.debit, 0);
   const totalCredit = khataRecords.reduce((sum, r) => sum + r.credit, 0);
   const totalOutstanding = activeCustomer ? activeCustomer.khataBalance : 0;
 
-  // Handle instant payment settlement simulation
-  const handleSimulatePayment = (shopId: string, amount: number) => {
-    if (!activeCustomer || amount <= 0) return;
+  // Open Payment modal
+  const handleOpenPayment = (shop: Shop, balance: number) => {
+    setSelectedShopForPayment(shop);
+    setPaymentAmount(balance > 0 ? balance : 500);
+    setShowPaymentModal(true);
+  };
 
-    const shop = storage.getShopById(shopId) || shops[0];
-    const prevBal = activeCustomer.khataBalance;
-    const newBal = Math.max(0, prevBal - amount);
+  // Confirm payment settlement
+  const handleConfirmSettlement = () => {
+    if (!activeCustomer || paymentAmount <= 0) return;
+    const targetShop = selectedShopForPayment || primaryShop;
 
-    storage.addKhataTransaction({
-      shopId,
-      customerId: activeCustomer.id,
-      customerName: activeCustomer.name,
-      date: 'Today',
-      itemDescription: `Online UPI Settlement Payment (${shop.name})`,
-      debit: 0,
-      credit: amount,
-      previousBalance: prevBal,
-      remainingBalance: newBal,
-      notes: 'Paid via impulx.ai Customer UPI Portal',
-    });
+    const receipt = storage.recordKhataPayment(
+      targetShop.id,
+      activeCustomer.id,
+      paymentAmount,
+      paymentMethod,
+      `Settled via Customer Khata Portal (${paymentMethod.toUpperCase()})`
+    );
 
-    setActiveQrShop(null);
+    setShowPaymentModal(false);
     setPaymentSuccessMsg(
       language === 'te'
-        ? `₹${amount} విజయవంతంగా చెల్లించబడింది! మీ ఖాతా బ్యాలెన్స్ అప్‌డేట్ చేయబడింది.`
-        : language === 'hi'
-        ? `₹${amount} का भुगतान सफलतापूर्वक हो गया! आपका खाता अपडेट हो गया है।`
-        : `Successfully paid ₹${amount} via UPI to ${shop.name}! Balance updated.`
+        ? `₹${paymentAmount} చెల్లింపు విజయవంతంగా రికార్డ్ చేయబడింది! రసీదు: ${receipt.receiptNumber}`
+        : `Payment of ₹${paymentAmount} recorded! Receipt: ${receipt.receiptNumber}. Remaining balance updated.`
     );
 
     setTimeout(() => {
       setPaymentSuccessMsg(null);
-    }, 4500);
+    }, 5000);
+  };
+
+  const handleDownloadPDF = () => {
+    if (!activeCustomer) return;
+    pdfService.generateCustomerStatement(activeCustomer, khataRecords, primaryShop);
   };
 
   return (
@@ -109,26 +154,22 @@ export const CustomerKhataPage: React.FC = () => {
             <div>
               <div className="flex items-center gap-2">
                 <h1 className="text-xl sm:text-2xl font-black tracking-tight">
-                  {language === 'te' ? 'నా ఖాతా & చెల్లింపుల పోర్టల్' : language === 'hi' ? 'मेरा खाता बही व ऑनलाइन भुगतान' : 'Customer Digital Khata & Pay'}
+                  {language === 'te' ? 'డిజిటల్ ఖాతా పుస్తకం & చెల్లింపులు' : 'Customer Digital Khata & Pay'}
                 </h1>
                 <span className="text-[10px] font-bold uppercase tracking-wider bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-2 py-0.5 rounded-full">
-                  impulx.ai
+                  Verified
                 </span>
               </div>
               <p className="text-xs text-slate-300 mt-1 max-w-xl leading-relaxed">
-                {language === 'te'
-                  ? 'మీరు ఏ ఏ షాపుల్లో సరుకులు కొన్నారో, ఎంత ఉధార్ బాకీ ఉందో పరిశీలించండి. నేరుగా UPI లేదా ఫోన్ నంబర్ ద్వారా చెల్లించండి.'
-                  : language === 'hi'
-                  ? 'देखें किस दुकान से क्या सामान खरीदा है और कितना उधार बाकी है। UPI या फोन से तुरंत भुगतान करें।'
-                  : 'Track all your local store credit purchases, check outstanding balances, and pay directly via UPI QR code or phone.'}
+                Check itemized credit purchases, separate paid vs due transactions, and settle balances instantly via UPI or Cash.
               </p>
             </div>
           </div>
 
-          {/* Active Customer Switcher for Demo */}
-          <div className="bg-slate-800/90 border border-slate-700 p-2.5 rounded-2xl self-start md:self-auto min-w-[200px]">
+          {/* Account Profile Switcher */}
+          <div className="bg-slate-800/90 border border-slate-700 p-2.5 rounded-2xl self-start md:self-auto min-w-[220px]">
             <span className="text-[10px] text-slate-400 uppercase font-black block mb-1">
-              {language === 'te' ? 'కస్టమర్ ప్రొఫైల్ మార్చుకోండి:' : language === 'hi' ? 'ग्राहक प्रोफाइल चुनें:' : 'Viewing Account:'}
+              Customer Account:
             </span>
             <select
               value={selectedCustomerId}
@@ -152,291 +193,380 @@ export const CustomerKhataPage: React.FC = () => {
           </div>
         )}
 
-        {/* 3 Metric Cards */}
+        {/* CUSTOMER KHATA QR & OUTSTANDING CARD */}
+        <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm flex flex-col md:flex-row items-center justify-between gap-6">
+          <div className="flex items-center gap-5">
+            <div className="relative group cursor-pointer" onClick={() => setShowQRModal(true)}>
+              {customerQRDataUrl ? (
+                <img
+                  src={customerQRDataUrl}
+                  alt="Customer Khata QR"
+                  className="w-24 h-24 rounded-2xl p-1 bg-slate-50 border border-slate-200 shadow-sm"
+                />
+              ) : (
+                <div className="w-24 h-24 rounded-2xl bg-slate-100 flex items-center justify-center text-xs font-bold">
+                  Loading QR
+                </div>
+              )}
+              <div className="absolute inset-0 bg-slate-900/40 rounded-2xl opacity-0 group-hover:opacity-100 transition flex items-center justify-center text-white text-[10px] font-bold">
+                Tap to Zoom
+              </div>
+            </div>
+
+            <div>
+              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
+                Customer Digital Ledger Profile
+              </span>
+              <h2 className="text-xl font-black text-slate-900">{activeCustomer.name}</h2>
+              <p className="text-xs text-slate-500">
+                {activeCustomer.phone} • {activeCustomer.locality}
+              </p>
+              <div className="mt-2 flex items-center gap-2">
+                <button
+                  onClick={() => setShowQRModal(true)}
+                  className="text-[11px] font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 px-2.5 py-1 rounded-lg border border-emerald-200 flex items-center gap-1 transition"
+                >
+                  <QrCode className="w-3.5 h-3.5" />
+                  <span>View Scannable QR</span>
+                </button>
+                <button
+                  onClick={handleDownloadPDF}
+                  className="text-[11px] font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 px-2.5 py-1 rounded-lg flex items-center gap-1 transition"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>PDF Statement</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="text-right self-stretch md:self-auto flex flex-col justify-center items-end bg-rose-50/60 p-4 rounded-2xl border border-rose-100">
+            <span className="text-xs font-bold text-slate-500 uppercase">Total Outstanding Balance</span>
+            <div className="text-3xl font-black text-rose-600 my-0.5">
+              ₹{totalOutstanding.toLocaleString('en-IN')}
+            </div>
+            <button
+              onClick={() => handleOpenPayment(primaryShop, totalOutstanding)}
+              className="mt-2 px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs shadow-md transition flex items-center gap-1.5"
+            >
+              <CheckCircle2 className="w-4 h-4" />
+              <span>Settle / Make Payment</span>
+            </button>
+          </div>
+        </div>
+
+        {/* 3 Metric Summary Cards */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm flex items-center justify-between">
             <div>
               <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
-                {language === 'te' ? 'మొత్తం బాకీ (చెల్లించాల్సినది)' : language === 'hi' ? 'कुल बकाया (भुगतान योग्य)' : 'Total Outstanding Due'}
+                Total Credit Given (Debits)
               </span>
-              <div className="text-2xl font-black text-rose-600 mt-1">
-                ₹{totalOutstanding.toLocaleString('en-IN')}
-              </div>
-              <span className="text-[10px] text-slate-400 font-medium">Across all neighborhood shops</span>
+              <div className="text-2xl font-black text-slate-900 mt-1">₹{totalDebit.toLocaleString('en-IN')}</div>
+              <span className="text-[10px] text-slate-400 font-medium">{dueTransactions.length} pending items</span>
+            </div>
+            <div className="w-10 h-10 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center font-bold">
+              <ArrowDownLeft className="w-5 h-5" />
+            </div>
+          </div>
+
+          <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm flex items-center justify-between">
+            <div>
+              <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
+                Total Paid / Settled (Credits)
+              </span>
+              <div className="text-2xl font-black text-emerald-600 mt-1">₹{totalCredit.toLocaleString('en-IN')}</div>
+              <span className="text-[10px] text-slate-400 font-medium">{paidTransactions.length} payments recorded</span>
+            </div>
+            <div className="w-10 h-10 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center font-bold">
+              <ArrowUpRight className="w-5 h-5" />
+            </div>
+          </div>
+
+          <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm flex items-center justify-between">
+            <div>
+              <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
+                Net Remaining Balance
+              </span>
+              <div className="text-2xl font-black text-rose-600 mt-1">₹{totalOutstanding.toLocaleString('en-IN')}</div>
+              <span className="text-[10px] text-slate-400 font-medium">To be cleared</span>
             </div>
             <div className="w-10 h-10 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center font-bold">
               <CreditCard className="w-5 h-5" />
             </div>
           </div>
-
-          <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm flex items-center justify-between">
-            <div>
-              <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
-                {language === 'te' ? 'మొత్తం కొనుగోళ్లు (ఉధార్)' : language === 'hi' ? 'कुल उधार खरीदारी' : 'Total Credit Purchases'}
-              </span>
-              <div className="text-2xl font-black text-slate-900 mt-1">
-                ₹{totalDebit.toLocaleString('en-IN')}
-              </div>
-              <span className="text-[10px] text-slate-400 font-medium">Billed to your ledger</span>
-            </div>
-            <div className="w-10 h-10 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center font-bold">
-              <DollarSign className="w-5 h-5" />
-            </div>
-          </div>
-
-          <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm flex items-center justify-between">
-            <div>
-              <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
-                {language === 'te' ? 'చెల్లించిన మొత్తం' : language === 'hi' ? 'जमा / चुकाई गई राशि' : 'Total Settled & Paid'}
-              </span>
-              <div className="text-2xl font-black text-emerald-600 mt-1">
-                ₹{totalCredit.toLocaleString('en-IN')}
-              </div>
-              <span className="text-[10px] text-slate-400 font-medium">Successfully received by stores</span>
-            </div>
-            <div className="w-10 h-10 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center font-bold">
-              <CheckCircle2 className="w-5 h-5" />
-            </div>
-          </div>
         </div>
 
-        {/* Stores and Product Purchases Breakdown */}
-        <div className="space-y-5">
-          <div className="flex items-center justify-between">
-            <h2 className="text-base sm:text-lg font-black text-slate-900">
-              {language === 'te' ? 'దుకాణాల వారీగా బాకీ & కొనుగోలు వివరాలు' : language === 'hi' ? 'दुकान अनुसार बकाया व सामान का हिसाब' : 'Store-wise Outstanding Ledgers & Purchases'}
-            </h2>
-            <Link
-              to="/orders"
-              className="text-xs font-bold text-emerald-700 hover:text-emerald-800 flex items-center gap-1"
-            >
-              <span>{t('myOrders')}</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </Link>
-          </div>
-
-          {Object.keys(recordsByShop).length === 0 ? (
-            <div className="bg-white rounded-3xl p-8 text-center border border-slate-200">
-              <CheckCircle2 className="w-12 h-12 text-emerald-600 mx-auto mb-2" />
-              <h3 className="font-bold text-slate-900 text-base">No Outstanding Balance!</h3>
-              <p className="text-xs text-slate-500 mt-1">
-                You have settled all your store ledgers. You have 0 pending dues.
+        {/* STRICTLY SEPARATE TRANSACTION TABS: DUE vs PAID */}
+        <div className="bg-white rounded-3xl border border-slate-200 shadow-sm p-6 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
+            <div>
+              <h3 className="font-black text-slate-900 text-base">Transaction Ledger</h3>
+              <p className="text-xs text-slate-500">
+                Itemized view of credit purchases and official payment settlements.
               </p>
             </div>
+
+            <div className="flex items-center gap-1.5 p-1 bg-slate-100 rounded-xl">
+              <button
+                onClick={() => setActiveTab('due')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-black transition ${
+                  activeTab === 'due'
+                    ? 'bg-rose-600 text-white shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                DUE TRANSACTIONS ({dueTransactions.length})
+              </button>
+
+              <button
+                onClick={() => setActiveTab('paid')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-black transition ${
+                  activeTab === 'paid'
+                    ? 'bg-emerald-600 text-white shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                PAID TRANSACTIONS ({paidTransactions.length})
+              </button>
+
+              <button
+                onClick={() => setActiveTab('all')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                  activeTab === 'all'
+                    ? 'bg-slate-900 text-white shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                ALL ({khataRecords.length})
+              </button>
+            </div>
+          </div>
+
+          {/* Transactions List */}
+          {displayedTransactions.length === 0 ? (
+            <div className="py-12 text-center text-slate-400 space-y-2">
+              <Receipt className="w-10 h-10 mx-auto text-slate-300" />
+              <p className="text-xs font-bold">No transactions in this view</p>
+            </div>
           ) : (
-            Object.entries(recordsByShop).map(([shopId, records]) => {
-              const shop = shops.find((s) => s.id === shopId) || shops[0];
-              const shopDebit = records.reduce((acc, r) => acc + r.debit, 0);
-              const shopCredit = records.reduce((acc, r) => acc + r.credit, 0);
-              const shopBalance = records[0]?.remainingBalance ?? Math.max(0, shopDebit - shopCredit);
-              const cleanPhone = shop.phone.replace(/[^0-9]/g, '');
+            <div className="space-y-2.5">
+              {displayedTransactions.map((tx) => {
+                const isDebit = tx.debit > 0 && tx.credit === 0;
 
-              return (
-                <div
-                  key={shopId}
-                  className="bg-white rounded-3xl border border-slate-200 shadow-sm p-5 sm:p-6 space-y-4"
-                >
-                  {/* Shop header & Balance row */}
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-100">
+                return (
+                  <div
+                    key={tx.id}
+                    className={`p-3.5 rounded-2xl border transition flex items-center justify-between gap-4 ${
+                      isDebit
+                        ? 'bg-rose-50/40 border-rose-200'
+                        : 'bg-emerald-50/40 border-emerald-200'
+                    }`}
+                  >
                     <div className="flex items-center gap-3">
-                      <div className="w-10 h-10 rounded-2xl bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold shrink-0">
-                        <Store className="w-5 h-5" />
+                      <div
+                        className={`w-9 h-9 rounded-xl flex items-center justify-center font-black shrink-0 ${
+                          isDebit ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-700'
+                        }`}
+                      >
+                        {isDebit ? <ArrowDownLeft className="w-4 h-4" /> : <ArrowUpRight className="w-4 h-4" />}
                       </div>
+
                       <div>
-                        <div className="flex items-center gap-2">
-                          <h3 className="font-extrabold text-slate-900 text-base">{shop.name}</h3>
-                          <span className="text-[10px] font-bold bg-slate-100 text-slate-600 px-2 py-0.5 rounded-full">
-                            {shop.locality}
-                          </span>
+                        <div className="font-bold text-slate-900 text-xs">
+                          {tx.itemDescription}
                         </div>
-                        <p className="text-xs text-slate-500 mt-0.5">
-                          Proprietor: <strong>{shop.ownerName}</strong> • Phone: {shop.phone}
-                        </p>
+                        <div className="text-[11px] text-slate-500 flex items-center gap-2 mt-0.5">
+                          <span>{tx.date}</span>
+                          {tx.receiptNumber && (
+                            <span className="font-semibold text-emerald-800 bg-emerald-100/70 px-1.5 py-0.2 rounded">
+                              Receipt: #{tx.receiptNumber}
+                            </span>
+                          )}
+                          {tx.notes && <span>• {tx.notes}</span>}
+                        </div>
                       </div>
                     </div>
 
-                    {/* Balance & Payment buttons */}
-                    <div className="flex items-center gap-2.5 self-start sm:self-auto flex-wrap">
-                      <div className="text-right mr-2">
-                        <span className="text-[10px] text-slate-400 uppercase font-black block">
-                          {language === 'te' ? 'ఈ దుకాణానికి చెల్లించాల్సినది' : language === 'hi' ? 'इस दुकान को देय' : 'Remaining Due'}
-                        </span>
-                        <span className="text-lg font-black text-rose-600">
-                          ₹{shopBalance.toLocaleString('en-IN')}
-                        </span>
+                    <div className="text-right shrink-0">
+                      <div
+                        className={`font-black text-sm ${
+                          isDebit ? 'text-rose-600' : 'text-emerald-700'
+                        }`}
+                      >
+                        {isDebit ? `+ ₹${tx.debit}` : `- ₹${tx.credit}`}
                       </div>
-
-                      {shopBalance > 0 ? (
-                        <>
-                          <button
-                            onClick={() => {
-                              setActiveQrShop({ shop, balance: shopBalance });
-                              setSettleAmount(shopBalance);
-                            }}
-                            className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 transition shadow-sm"
-                          >
-                            <QrCode className="w-4 h-4" />
-                            <span>{language === 'te' ? 'UPI తో చెల్లించండి' : language === 'hi' ? 'UPI से भुगतान' : 'Pay via UPI'}</span>
-                          </button>
-
-                          <a
-                            href={`tel:${cleanPhone}`}
-                            className="px-3 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 font-bold text-xs flex items-center gap-1.5 transition"
-                          >
-                            <PhoneCall className="w-3.5 h-3.5 text-emerald-600" />
-                            <span>{language === 'te' ? 'షాపుకి కాల్' : language === 'hi' ? 'कॉल करें' : 'Call'}</span>
-                          </a>
-                        </>
-                      ) : (
-                        <span className="px-3 py-1.5 rounded-xl bg-emerald-50 text-emerald-800 text-xs font-bold border border-emerald-200 flex items-center gap-1">
-                          <CheckCircle2 className="w-3.5 h-3.5" /> Fully Paid
-                        </span>
-                      )}
+                      <span className="text-[10px] text-slate-400 block font-semibold">
+                        Bal: ₹{tx.remainingBalance}
+                      </span>
                     </div>
                   </div>
-
-                  {/* Itemized Credit Purchases & Settlement History */}
-                  <div>
-                    <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-2">
-                      {language === 'te' ? 'కొనుగోలు చేసిన సరుకులు & జమ వివరాలు:' : language === 'hi' ? 'सामान का विवरण व जमा:' : 'Itemized Purchases & Payments:'}
-                    </span>
-
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left text-xs">
-                        <thead>
-                          <tr className="border-b border-slate-100 text-slate-400 font-semibold text-[11px]">
-                            <th className="pb-2">Date</th>
-                            <th className="pb-2">Items / Transaction Description</th>
-                            <th className="pb-2 text-right">Debit (Udhar)</th>
-                            <th className="pb-2 text-right">Credit (Paid)</th>
-                            <th className="pb-2 text-right">Remaining</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100">
-                          {records.map((entry) => (
-                            <tr key={entry.id} className="hover:bg-slate-50/80 transition-colors">
-                              <td className="py-2.5 font-bold text-slate-500 whitespace-nowrap">
-                                {entry.date}
-                              </td>
-                              <td className="py-2.5 font-medium text-slate-900">
-                                <div>{entry.itemDescription}</div>
-                                {entry.notes && (
-                                  <div className="text-[10px] text-slate-400 italic mt-0.5">
-                                    "{entry.notes}"
-                                  </div>
-                                )}
-                              </td>
-                              <td className="py-2.5 text-right font-black text-rose-600">
-                                {entry.debit > 0 ? `+₹${entry.debit}` : '—'}
-                              </td>
-                              <td className="py-2.5 text-right font-black text-emerald-700">
-                                {entry.credit > 0 ? `-₹${entry.credit}` : '—'}
-                              </td>
-                              <td className="py-2.5 text-right font-black text-slate-900">
-                                ₹{entry.remainingBalance}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-                </div>
-              );
-            })
+                );
+              })}
+            </div>
           )}
         </div>
       </div>
 
-      {/* DYNAMIC UPI QR CODE & PAYMENT MODAL */}
-      {activeQrShop && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fadeIn">
-          <div className="bg-white rounded-3xl max-w-md w-full shadow-2xl border border-slate-100 overflow-hidden">
-            {/* Modal Header */}
-            <div className="p-5 border-b border-slate-100 flex items-center justify-between bg-slate-50">
-              <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-xl bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold">
-                  <QrCode className="w-4 h-4" />
-                </div>
-                <div>
-                  <h3 className="font-bold text-slate-900 text-sm">
-                    {language === 'te' ? 'UPI ద్వారా చెల్లించండి' : language === 'hi' ? 'UPI से ऑनलाइन भुगतान' : 'Pay via UPI QR Code'}
-                  </h3>
-                  <p className="text-[11px] text-slate-500">
-                    {activeQrShop.shop.name}
-                  </p>
-                </div>
-              </div>
-              <button
-                onClick={() => setActiveQrShop(null)}
-                className="w-8 h-8 rounded-lg text-slate-400 hover:text-slate-600 flex items-center justify-center"
-              >
+      {/* CUSTOMER KHATA QR MODAL */}
+      {showQRModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl p-6 max-w-sm w-full shadow-2xl border border-slate-200 text-center space-y-4">
+            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+              <span className="font-black text-slate-900 text-sm">Customer Khata QR</span>
+              <button onClick={() => setShowQRModal(false)} className="p-1 rounded text-slate-400">
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            {/* Modal Body with QR code */}
-            <div className="p-6 text-center space-y-4">
-              <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-3 inline-block mx-auto shadow-sm">
-                {/* Dynamically generated SVG / QR for the shopkeeper UPI payment */}
+            <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 inline-block">
+              {customerQRDataUrl && (
                 <img
-                  src={`https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=upi://pay?pa=${activeQrShop.shop.phone.replace(/[^0-9]/g, '')}@upi&pn=${encodeURIComponent(activeQrShop.shop.name)}&am=${settleAmount || activeQrShop.balance}&cu=INR`}
-                  alt="UPI QR Code"
-                  className="w-44 h-44 mx-auto rounded-xl border border-white shadow-inner bg-white p-1"
+                  src={customerQRDataUrl}
+                  alt={`${activeCustomer.name} Khata QR`}
+                  className="w-56 h-56 mx-auto rounded-xl shadow-sm"
                 />
-              </div>
+              )}
+            </div>
 
-              <div>
-                <span className="text-[11px] text-slate-400 font-bold uppercase block">
-                  Store UPI ID / Phone:
-                </span>
-                <span className="text-sm font-extrabold text-slate-900">
-                  {activeQrShop.shop.phone.replace(/[^0-9]/g, '')}@upi ({activeQrShop.shop.phone})
-                </span>
-              </div>
+            <div className="text-xs text-slate-600">
+              <p className="font-extrabold text-slate-900">{activeCustomer.name}</p>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Scan with any phone camera to view live digital khata ledger and outstanding balance.
+              </p>
+            </div>
 
-              {/* Supported payment apps badges */}
-              <div className="flex items-center justify-center gap-2 text-[10px] font-bold text-slate-500 bg-slate-50 py-1.5 px-3 rounded-xl border border-slate-200">
-                <span>Google Pay</span>
-                <span>•</span>
-                <span>PhonePe</span>
-                <span>•</span>
-                <span>Paytm</span>
-                <span>•</span>
-                <span>BHIM UPI</span>
-              </div>
-
-              {/* Amount to pay input */}
-              <div className="text-left bg-slate-50 p-3.5 rounded-2xl border border-slate-200 space-y-2">
-                <label className="text-xs font-bold text-slate-700 block">
-                  Amount to Pay (₹):
-                </label>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="number"
-                    value={settleAmount}
-                    onChange={(e) => setSettleAmount(Number(e.target.value))}
-                    min={1}
-                    max={activeQrShop.balance}
-                    className="flex-1 bg-white border border-slate-300 rounded-xl px-3 py-2 text-sm font-black text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setSettleAmount(activeQrShop.balance)}
-                    className="px-2.5 py-2 bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs font-bold rounded-xl transition"
-                  >
-                    Full Due
-                  </button>
-                </div>
-              </div>
-
-              {/* Confirm / Simulate settlement button */}
+            <div className="flex gap-2 pt-2">
               <button
-                onClick={() => handleSimulatePayment(activeQrShop.shop.id, settleAmount || activeQrShop.balance)}
-                className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-2xl font-bold text-sm flex items-center justify-center gap-2 transition shadow-md shadow-emerald-600/20"
+                onClick={() => {
+                  if (customerQRDataUrl) {
+                    const link = document.createElement('a');
+                    link.href = customerQRDataUrl;
+                    link.download = `Khata_QR_${activeCustomer.name.replace(/\s+/g, '_')}.png`;
+                    link.click();
+                  }
+                }}
+                className="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition flex items-center justify-center gap-1.5"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Save QR</span>
+              </button>
+              <button
+                onClick={handleDownloadPDF}
+                className="flex-1 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition flex items-center justify-center gap-1.5"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Save Statement</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* PAYMENT SETTLEMENT MODAL */}
+      {showPaymentModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl p-6 max-w-md w-full shadow-2xl border border-slate-200 space-y-4">
+            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+              <div>
+                <h3 className="font-black text-slate-900 text-base">Khata Payment Settlement</h3>
+                <p className="text-xs text-slate-500">{activeCustomer.name}</p>
+              </div>
+              <button onClick={() => setShowPaymentModal(false)} className="p-1 rounded text-slate-400">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-3 bg-slate-50 rounded-2xl border border-slate-200 flex justify-between items-center text-xs">
+              <span className="font-bold text-slate-600">Current Outstanding:</span>
+              <span className="font-black text-rose-600 text-base">₹{totalOutstanding}</span>
+            </div>
+
+            {/* Amount input & Quick buttons */}
+            <div>
+              <label className="text-xs font-bold text-slate-700 block mb-1">
+                Enter Payment Amount (₹):
+              </label>
+              <input
+                type="number"
+                min="1"
+                max={totalOutstanding}
+                value={paymentAmount}
+                onChange={(e) => setPaymentAmount(Number(e.target.value))}
+                className="w-full p-2.5 rounded-xl border border-slate-300 font-black text-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+              <div className="flex gap-2 mt-2">
+                <button
+                  type="button"
+                  onClick={() => setPaymentAmount(totalOutstanding)}
+                  className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold text-[11px]"
+                >
+                  Pay Full (₹{totalOutstanding})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPaymentAmount(500)}
+                  className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px]"
+                >
+                  ₹500
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPaymentAmount(1000)}
+                  className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px]"
+                >
+                  ₹1,000
+                </button>
+              </div>
+            </div>
+
+            {/* Payment Method */}
+            <div>
+              <label className="text-xs font-bold text-slate-700 block mb-1">
+                Select Payment Mode:
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPaymentMethod('upi')}
+                  className={`p-2.5 rounded-xl border text-xs font-bold transition flex items-center justify-center gap-1.5 ${
+                    paymentMethod === 'upi'
+                      ? 'border-emerald-500 bg-emerald-50 text-emerald-950'
+                      : 'border-slate-200 bg-white text-slate-700'
+                  }`}
+                >
+                  <QrCode className="w-4 h-4 text-emerald-600" />
+                  <span>UPI / QR Scan</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setPaymentMethod('cash')}
+                  className={`p-2.5 rounded-xl border text-xs font-bold transition flex items-center justify-center gap-1.5 ${
+                    paymentMethod === 'cash'
+                      ? 'border-emerald-500 bg-emerald-50 text-emerald-950'
+                      : 'border-slate-200 bg-white text-slate-700'
+                  }`}
+                >
+                  <DollarSign className="w-4 h-4 text-emerald-600" />
+                  <span>Cash Handover</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="flex gap-2 pt-2">
+              <button
+                onClick={() => setShowPaymentModal(false)}
+                className="flex-1 py-2.5 rounded-xl border border-slate-300 font-bold text-xs text-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={handleConfirmSettlement}
+                className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs shadow-md transition flex items-center justify-center gap-1.5"
               >
                 <CheckCircle2 className="w-4 h-4" />
-                <span>Confirm Payment (₹{settleAmount || activeQrShop.balance})</span>
+                <span>Confirm Settlement</span>
               </button>
             </div>
           </div>
@@ -445,4 +575,3 @@ export const CustomerKhataPage: React.FC = () => {
     </div>
   );
 };
-

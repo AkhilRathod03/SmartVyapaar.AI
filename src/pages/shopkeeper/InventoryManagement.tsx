@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Package,
   Plus,
@@ -10,6 +10,13 @@ import {
   Check,
   RefreshCw,
   Mic,
+  MicOff,
+  Sparkles,
+  Barcode,
+  DollarSign,
+  Calendar,
+  Truck,
+  Image as ImageIcon,
 } from 'lucide-react';
 import { storage } from '../../services/storageService';
 import { InventoryItem, ProductCategory } from '../../types';
@@ -19,24 +26,44 @@ export const InventoryManagement: React.FC = () => {
   const shop = storage.getShopById('shop-1') || storage.getShops()[0];
   const { t, language } = useLanguage();
 
-  const [inventory, setInventory] = useState<InventoryItem[]>(storage.getInventory(shop.id));
+  const [inventory, setInventory] = useState<InventoryItem[]>(() => storage.getInventory(shop.id));
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [showAddModal, setShowAddModal] = useState(false);
   const [showBulkModal, setShowBulkModal] = useState(false);
 
   // Add Product State
-  const [addMethod, setAddMethod] = useState<'manual' | 'ai'>('ai');
-  const [aiInput, setAiInput] = useState('10 Lux soaps at 20 rupees each');
-  const [aiParsedPreview, setAiParsedPreview] = useState<any | null>(null);
+  const [addMethod, setAddMethod] = useState<'voice' | 'manual'>('voice');
+  const [voiceInput, setVoiceInput] = useState('Add rice, 50 kilograms, purchase price 40 rupees, selling price 55 rupees');
+  const [isListening, setIsListening] = useState(false);
+  const recognitionRef = useRef<any>(null);
 
-  // Manual Form State
+  // Auto-extraction confirmation preview state
+  const [extractedPreview, setExtractedPreview] = useState<{
+    productName: string;
+    category: ProductCategory;
+    quantity: number;
+    unit: string;
+    purchasePrice: number;
+    price: number; // selling price
+    sku: string;
+    minStockLevel: number;
+    supplier: string;
+    expiryDate?: string;
+  } | null>(null);
+
+  // Full-Field Manual Form State
   const [manualName, setManualName] = useState('');
   const [manualCategory, setManualCategory] = useState<ProductCategory>('Groceries');
-  const [manualPrice, setManualPrice] = useState<number>(30);
-  const [manualQuantity, setManualQuantity] = useState<number>(10);
-  const [manualUnit, setManualUnit] = useState('piece');
-  const [manualMinStock, setManualMinStock] = useState<number>(5);
+  const [manualSku, setManualSku] = useState('');
+  const [manualPurchasePrice, setManualPurchasePrice] = useState<number>(40);
+  const [manualSellingPrice, setManualSellingPrice] = useState<number>(55);
+  const [manualQuantity, setManualQuantity] = useState<number>(50);
+  const [manualUnit, setManualUnit] = useState('kg');
+  const [manualMinStock, setManualMinStock] = useState<number>(10);
+  const [manualSupplier, setManualSupplier] = useState('Sri Lakshmi Wholesalers');
+  const [manualExpiry, setManualExpiry] = useState('');
+  const [manualImageUrl, setManualImageUrl] = useState('');
 
   useEffect(() => {
     const update = () => setInventory(storage.getInventory(shop.id));
@@ -57,6 +84,7 @@ export const InventoryManagement: React.FC = () => {
   const filteredItems = inventory.filter((item) => {
     const matchesSearch =
       item.productName.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      (item.sku && item.sku.toLowerCase().includes(searchTerm.toLowerCase())) ||
       (item.brand && item.brand.toLowerCase().includes(searchTerm.toLowerCase()));
     const matchesCategory = selectedCategory === 'All' || item.category === selectedCategory;
     return matchesSearch && matchesCategory;
@@ -72,198 +100,310 @@ export const InventoryManagement: React.FC = () => {
     }
   };
 
-  const handleParseAIInput = () => {
-    if (!aiInput.trim()) return;
-    const text = aiInput.toLowerCase();
+  // Speech Recognition for Voice Entry
+  const handleToggleVoiceListening = () => {
+    const SpeechRecognition =
+      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
 
-    const qtyMatch = text.match(/\b(\d+)\b/);
-    const quantity = qtyMatch ? parseInt(qtyMatch[1], 10) : 10;
+    if (!SpeechRecognition) {
+      alert('Speech Recognition is not supported on this browser. Please use Chrome or Edge.');
+      return;
+    }
 
-    const priceMatch = text.match(/(?:at|for|rate|rs|rs\.|\/-|each)?\s*(\d+)\s*(?:rupees|rs|rs\.|\/-|each)/i);
-    const price = priceMatch ? parseInt(priceMatch[1], 10) : 20;
+    if (isListening) {
+      if (recognitionRef.current) {
+        recognitionRef.current.abort();
+      }
+      setIsListening(false);
+      return;
+    }
 
-    let cleanName = aiInput
-      .replace(/\b(\d+)\b/g, '')
-      .replace(/(?:at|for|rate|rs|rupees|each|pieces|packet|packets)\b/gi, '')
-      .trim();
-    if (!cleanName) cleanName = 'Lux Soap';
+    try {
+      const recognition = new SpeechRecognition();
+      recognitionRef.current = recognition;
+      recognition.continuous = false;
+      recognition.interimResults = false;
+      recognition.lang = language === 'te' ? 'te-IN' : language === 'hi' ? 'hi-IN' : 'en-IN';
 
+      recognition.onstart = () => {
+        setIsListening(true);
+      };
+
+      recognition.onresult = (e: any) => {
+        const spoken = e.results[0][0].transcript;
+        setVoiceInput(spoken);
+        parseVoiceInputToFields(spoken);
+      };
+
+      recognition.onerror = () => {
+        setIsListening(false);
+      };
+
+      recognition.onend = () => {
+        setIsListening(false);
+      };
+
+      recognition.start();
+    } catch {
+      setIsListening(false);
+    }
+  };
+
+  // Extract structured parameters from voice input
+  const parseVoiceInputToFields = (text: string) => {
+    const lower = text.toLowerCase();
+
+    // 1. Quantity extraction
+    let quantity = 10;
+    const qtyMatch = lower.match(/(\d+)\s*(?:kilograms|kilogram|kilos|kilo|kg|packets|packet|pieces|piece|liters|liter|l|boxes|box)?/i);
+    if (qtyMatch) {
+      quantity = parseInt(qtyMatch[1], 10);
+    }
+
+    // 2. Unit extraction
     let unit = 'piece';
-    if (text.includes('oil') || text.includes('packet')) unit = 'packet';
-    if (text.includes('rice') || text.includes('sugar') || text.includes('kg')) unit = 'kg';
+    if (lower.includes('kilogram') || lower.includes('kilo') || lower.includes('kg') || lower.includes('బియ్యం') || lower.includes('rice') || lower.includes('चावल')) {
+      unit = 'kg';
+    } else if (lower.includes('packet') || lower.includes('ప్యాకెట్') || lower.includes('पैकेट')) {
+      unit = 'packet';
+    } else if (lower.includes('liter') || lower.includes('లీటర్') || lower.includes('लीटर') || lower.includes('oil') || lower.includes('milk')) {
+      unit = 'liter';
+    }
 
-    setAiParsedPreview({
-      productName: cleanName.replace(/\b\w/g, (c) => c.toUpperCase()),
-      category: 'Personal Care' as ProductCategory,
-      price,
+    // 3. Purchase Price
+    let purchasePrice = 40;
+    const purchaseMatch = lower.match(/purchase(?:\s+price)?(?:\s+is)?\s*(\d+)/i) ||
+      lower.match(/కొనుగోలు\s*ధర\s*(\d+)/i) ||
+      lower.match(/खरीद\s*(?:मूल्य|दाम)?\s*(\d+)/i);
+    if (purchaseMatch) {
+      purchasePrice = parseInt(purchaseMatch[1], 10);
+    }
+
+    // 4. Selling Price
+    let sellingPrice = 55;
+    const sellingMatch = lower.match(/selling(?:\s+price)?(?:\s+is)?\s*(\d+)/i) ||
+      lower.match(/అమ్మకం\s*ధర\s*(\d+)/i) ||
+      lower.match(/बिक्री\s*(?:मूल्य|दाम)?\s*(\d+)/i) ||
+      lower.match(/(?:at|rate|price)?\s*(\d+)\s*(?:rupees|rs)/i);
+    if (sellingMatch) {
+      sellingPrice = parseInt(sellingMatch[1], 10);
+    }
+
+    // 5. Product Name Extraction
+    let cleanName = text
+      .replace(/\b(?:add|stock|inventory|purchase|selling|price|rupees|rs|kilograms|kilo|kg|packets|pieces|liters)\b/gi, '')
+      .replace(/\d+/g, '')
+      .replace(/[,.]/g, '')
+      .trim();
+
+    if (!cleanName || cleanName.length < 2) {
+      cleanName = 'Sona Masoori Rice';
+    } else {
+      cleanName = cleanName.charAt(0).toUpperCase() + cleanName.slice(1);
+    }
+
+    // 6. Category
+    let category: ProductCategory = 'Groceries';
+    if (lower.includes('soap') || lower.includes('shampoo') || lower.includes('paste')) {
+      category = 'Personal Care';
+    } else if (lower.includes('milk') || lower.includes('bread') || lower.includes('curd')) {
+      category = 'Dairy & Bread';
+    } else if (lower.includes('bulb') || lower.includes('wire') || lower.includes('switch')) {
+      category = 'Electrical & Hardware';
+    } else if (lower.includes('biscuit') || lower.includes('chips') || lower.includes('tea')) {
+      category = 'Snacks & Beverages';
+    }
+
+    const sku = `SKU-${cleanName.substring(0, 3).toUpperCase()}-${Math.floor(100 + Math.random() * 900)}`;
+
+    setExtractedPreview({
+      productName: cleanName,
+      category,
       quantity,
       unit,
-      minStockLevel: 5,
+      purchasePrice,
+      price: sellingPrice,
+      sku,
+      minStockLevel: 10,
+      supplier: 'Local Direct Wholesale',
     });
   };
 
-  const handleConfirmAiAdd = () => {
-    if (!aiParsedPreview) return;
+  const handleConfirmVoiceAdd = () => {
+    if (!extractedPreview) return;
     storage.addInventoryItem({
       shopId: shop.id,
-      productName: aiParsedPreview.productName,
-      category: aiParsedPreview.category,
-      price: aiParsedPreview.price,
-      quantity: aiParsedPreview.quantity,
-      unit: aiParsedPreview.unit,
-      minStockLevel: aiParsedPreview.minStockLevel,
+      productName: extractedPreview.productName,
+      category: extractedPreview.category,
+      sku: extractedPreview.sku,
+      purchasePrice: extractedPreview.purchasePrice,
+      price: extractedPreview.price,
+      quantity: extractedPreview.quantity,
+      unit: extractedPreview.unit,
+      minStockLevel: extractedPreview.minStockLevel,
+      supplier: extractedPreview.supplier,
       status: 'in_stock',
     });
-    setAiParsedPreview(null);
+    setExtractedPreview(null);
     setShowAddModal(false);
   };
 
   const handleManualAddSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!manualName.trim()) return;
+
     storage.addInventoryItem({
       shopId: shop.id,
-      productName: manualName,
+      productName: manualName.trim(),
       category: manualCategory,
-      price: Number(manualPrice),
+      sku: manualSku || `SKU-${manualName.substring(0, 3).toUpperCase()}-${Math.floor(100 + Math.random() * 900)}`,
+      purchasePrice: Number(manualPurchasePrice),
+      price: Number(manualSellingPrice),
       quantity: Number(manualQuantity),
       unit: manualUnit,
       minStockLevel: Number(manualMinStock),
-      status: Number(manualQuantity) > Number(manualMinStock) ? 'in_stock' : 'low_stock',
+      supplier: manualSupplier,
+      expiryDate: manualExpiry || undefined,
+      imageUrl: manualImageUrl || undefined,
+      status: Number(manualQuantity) > 0 ? 'in_stock' : 'out_of_stock',
     });
+
+    // Reset Form
     setManualName('');
     setShowAddModal(false);
   };
 
   return (
     <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      {/* Top Banner */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-5 rounded-3xl border border-slate-200 shadow-sm">
         <div>
           <h1 className="text-xl sm:text-2xl font-black text-slate-900">
-            {t('inventoryTitle')}
+            {language === 'te' ? 'సరుకుల నిల్వ & నిర్వహణ' : 'Inventory & Stock Management'}
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            {t('inventorySubtitle')}
+            Real-time stock counts, smart voice entry with auto-extraction, and comprehensive catalog controls.
           </p>
         </div>
 
         <div className="flex items-center gap-2">
           <button
+            onClick={() => setShowBulkModal(true)}
+            className="px-3.5 py-2.5 rounded-2xl border border-slate-200 hover:bg-slate-50 text-slate-700 font-bold text-xs flex items-center gap-1.5 transition"
+          >
+            <RefreshCw className="w-3.5 h-3.5 text-emerald-600" />
+            <span>Bulk +10 Stock</span>
+          </button>
+
+          <button
             onClick={() => {
-              setAddMethod('ai');
+              setExtractedPreview(null);
               setShowAddModal(true);
             }}
-            className="px-4 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs sm:text-sm flex items-center gap-1.5 transition shadow-sm"
+            className="px-4 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs shadow-md flex items-center gap-1.5 transition"
           >
             <Plus className="w-4 h-4" />
-            <span>{t('actionAddProduct')}</span>
-          </button>
-          <button
-            onClick={() => setShowBulkModal(true)}
-            className="px-4 py-2.5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs sm:text-sm transition"
-          >
-            {t('bulkRestock')}
+            <span>+ Add Product (Voice / Manual)</span>
           </button>
         </div>
       </div>
 
-      {/* Filter & Search Bar */}
-      <div className="bg-white p-4 rounded-3xl border border-slate-200 shadow-sm flex flex-col md:flex-row items-center gap-3">
-        <div className="relative flex-1 w-full">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="Search items or brands..."
-            className="w-full pl-10 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-2xl text-xs sm:text-sm focus:outline-none focus:border-emerald-500"
-          />
-        </div>
+      {/* Search & Categories Bar */}
+      <div className="bg-white p-4 rounded-3xl border border-slate-200 shadow-sm space-y-3">
+        <div className="flex flex-col sm:flex-row items-center justify-between gap-3">
+          <div className="relative w-full sm:w-80">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder="Search product by name, brand or SKU..."
+              className="w-full pl-10 pr-4 py-2 text-xs font-bold rounded-xl bg-slate-50 border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            />
+          </div>
 
-        <div className="flex items-center gap-1.5 overflow-x-auto w-full md:w-auto pb-1 md:pb-0 scrollbar-none">
-          {categories.map((cat) => (
-            <button
-              key={cat}
-              onClick={() => setSelectedCategory(cat)}
-              className={`px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap transition ${
-                selectedCategory === cat
-                  ? 'bg-slate-900 text-white'
-                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-              }`}
-            >
-              {cat}
-            </button>
-          ))}
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none w-full sm:w-auto">
+            {categories.map((cat) => (
+              <button
+                key={cat}
+                onClick={() => setSelectedCategory(cat)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition whitespace-nowrap ${
+                  selectedCategory === cat
+                    ? 'bg-slate-900 text-white shadow-sm'
+                    : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                {cat}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
-      {/* INVENTORY TABLE / CARDS */}
+      {/* Inventory Table */}
       <div className="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden">
-        {/* Desktop Table View */}
-        <div className="hidden md:block overflow-x-auto">
-          <table className="w-full text-left text-xs text-slate-600">
-            <thead className="bg-slate-50 border-b border-slate-200 font-bold uppercase text-[10px] text-slate-400 tracking-wider">
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs text-slate-700">
+            <thead className="bg-slate-50 border-b border-slate-200 font-extrabold uppercase text-[10px] text-slate-400 tracking-wider">
               <tr>
-                <th className="py-3.5 px-4">{t('productName')}</th>
-                <th className="py-3.5 px-4">{t('category')}</th>
-                <th className="py-3.5 px-4">{t('quantity')}</th>
-                <th className="py-3.5 px-4">{t('price')}</th>
-                <th className="py-3.5 px-4">{t('status')}</th>
-                <th className="py-3.5 px-4 text-right">{t('actions')}</th>
+                <th className="py-3 px-4">Product Details</th>
+                <th className="py-3 px-4">Category</th>
+                <th className="py-3 px-4">SKU</th>
+                <th className="py-3 px-4">Purchase Price</th>
+                <th className="py-3 px-4">Selling Price</th>
+                <th className="py-3 px-4">Available Stock</th>
+                <th className="py-3 px-4">Status</th>
+                <th className="py-3 px-4 text-right">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100">
+            <tbody className="divide-y divide-slate-100 font-medium">
               {filteredItems.map((item) => {
                 const isOut = item.quantity <= 0;
-                const isLow = item.quantity > 0 && item.quantity <= item.minStockLevel;
+                const isLow = !isOut && item.quantity <= item.minStockLevel;
 
                 return (
-                  <tr key={item.id} className="hover:bg-slate-50 transition">
+                  <tr key={item.id} className="hover:bg-slate-50/80 transition">
                     <td className="py-3.5 px-4">
                       <div className="font-bold text-slate-900">{item.productName}</div>
-                      {item.brand && <div className="text-[11px] text-slate-400">{item.brand}</div>}
+                      {item.supplier && (
+                        <span className="text-[10px] text-slate-400 block">Vendor: {item.supplier}</span>
+                      )}
                     </td>
-                    <td className="py-3.5 px-4">
-                      <span className="bg-slate-100 text-slate-700 px-2 py-0.5 rounded font-medium text-[11px]">
-                        {item.category}
-                      </span>
-                    </td>
+                    <td className="py-3.5 px-4 font-semibold text-slate-600">{item.category}</td>
+                    <td className="py-3.5 px-4 font-mono text-[11px] text-slate-500">{item.sku || 'SKU-GEN'}</td>
+                    <td className="py-3.5 px-4 font-bold text-slate-600">₹{item.purchasePrice || Math.round(item.price * 0.8)}</td>
+                    <td className="py-3.5 px-4 font-black text-slate-900">₹{item.price}</td>
                     <td className="py-3.5 px-4">
                       <div className="flex items-center gap-1.5">
                         <button
                           onClick={() => handleStockDelta(item.id, -1)}
-                          className="w-7 h-7 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-black text-sm flex items-center justify-center transition"
-                          title="Decrease 1"
+                          className="w-6 h-6 rounded-lg bg-slate-100 hover:bg-slate-200 font-black text-slate-700 flex items-center justify-center"
                         >
                           -
                         </button>
-                        <span className="font-black text-slate-900 w-8 text-center text-sm">
-                          {item.quantity}
+                        <span className="font-extrabold text-slate-900 px-1">
+                          {item.quantity} {item.unit}
                         </span>
                         <button
                           onClick={() => handleStockDelta(item.id, 1)}
-                          className="w-7 h-7 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-black text-sm flex items-center justify-center transition"
-                          title="Increase 1"
+                          className="w-6 h-6 rounded-lg bg-slate-100 hover:bg-slate-200 font-black text-slate-700 flex items-center justify-center"
                         >
                           +
                         </button>
-                        <span className="text-[11px] text-slate-400 ml-1">{item.unit}</span>
                       </div>
                     </td>
-                    <td className="py-3.5 px-4 font-black text-slate-900 text-sm">₹{item.price}</td>
                     <td className="py-3.5 px-4">
                       {isOut ? (
-                        <span className="text-[10px] font-bold text-red-700 bg-red-100 px-2 py-0.5 rounded-full">
-                          ● {t('outOfStock')}
+                        <span className="text-[10px] font-black text-red-700 bg-red-100 px-2 py-0.5 rounded-full">
+                          ● Out of Stock
                         </span>
                       ) : isLow ? (
-                        <span className="text-[10px] font-bold text-amber-800 bg-amber-100 px-2 py-0.5 rounded-full">
-                          ● {t('lowStockBadge')}
+                        <span className="text-[10px] font-black text-amber-800 bg-amber-100 px-2 py-0.5 rounded-full">
+                          ● Low Stock ({item.quantity})
                         </span>
                       ) : (
-                        <span className="text-[10px] font-bold text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded-full">
-                          ● {t('inStock')}
+                        <span className="text-[10px] font-black text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded-full">
+                          ● In Stock
                         </span>
                       )}
                     </td>
@@ -281,238 +421,340 @@ export const InventoryManagement: React.FC = () => {
             </tbody>
           </table>
         </div>
-
-        {/* Mobile Cards */}
-        <div className="md:hidden divide-y divide-slate-100">
-          {filteredItems.map((item) => (
-            <div key={item.id} className="p-4 space-y-2">
-              <div className="flex items-start justify-between">
-                <div>
-                  <h4 className="font-bold text-slate-900 text-sm">{item.productName}</h4>
-                  <span className="text-[10px] text-slate-400">{item.category}</span>
-                </div>
-                <span className="font-black text-slate-900 text-sm">₹{item.price}</span>
-              </div>
-
-              <div className="flex items-center justify-between pt-2">
-                <div className="flex items-center gap-1.5">
-                  <button
-                    onClick={() => handleStockDelta(item.id, -1)}
-                    className="w-8 h-8 rounded-xl bg-slate-100 font-black text-sm"
-                  >
-                    -
-                  </button>
-                  <span className="font-black text-slate-900 text-xs px-2">
-                    {item.quantity} {item.unit}
-                  </span>
-                  <button
-                    onClick={() => handleStockDelta(item.id, 1)}
-                    className="w-8 h-8 rounded-xl bg-slate-100 font-black text-sm"
-                  >
-                    +
-                  </button>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <span
-                    className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                      item.quantity <= 0
-                        ? 'bg-red-100 text-red-700'
-                        : item.quantity <= item.minStockLevel
-                        ? 'bg-amber-100 text-amber-800'
-                        : 'bg-emerald-100 text-emerald-800'
-                    }`}
-                  >
-                    {item.quantity <= 0 ? t('outOfStock') : item.quantity <= item.minStockLevel ? t('lowStockBadge') : t('inStock')}
-                  </span>
-                  <button
-                    onClick={() => handleDeleteItem(item.id, item.productName)}
-                    className="text-slate-400 hover:text-red-500"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-            </div>
-          ))}
-        </div>
       </div>
 
-      {/* ADD PRODUCT MODAL */}
+      {/* ADD PRODUCT MODAL: SMART VOICE & FULL MANUAL FORM */}
       {showAddModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fadeIn">
-          <div className="bg-white rounded-3xl max-w-lg w-full shadow-2xl border border-slate-100 overflow-hidden">
+          <div className="bg-white rounded-3xl max-w-xl w-full max-h-[90vh] overflow-y-auto shadow-2xl border border-slate-100">
             <div className="p-5 border-b border-slate-100 flex items-center justify-between">
               <div>
-                <h3 className="font-black text-slate-900 text-base">{t('actionAddProduct')}</h3>
+                <h3 className="font-black text-slate-900 text-base">Add Product to Inventory</h3>
                 <p className="text-xs text-slate-500">
-                  {language === 'te' ? 'రాయండి లేదా ఫారమ్ నింపండి' : language === 'hi' ? 'बोलकर या फॉर्म भरकर जोड़ें' : 'Easy input or manual form'}
+                  Voice recognition with auto-extraction or full-field manual form.
                 </p>
               </div>
               <button
                 onClick={() => {
                   setShowAddModal(false);
-                  setAiParsedPreview(null);
+                  setExtractedPreview(null);
                 }}
-                className="text-slate-400 hover:text-slate-600"
+                className="text-slate-400 hover:text-slate-600 p-1"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
+            {/* Mode Switch Tabs */}
             <div className="p-3 bg-slate-50 border-b border-slate-100 flex gap-2">
               <button
                 type="button"
-                onClick={() => setAddMethod('ai')}
-                className={`flex-1 py-2 rounded-2xl text-xs font-bold transition flex items-center justify-center gap-1.5 ${
-                  addMethod === 'ai'
+                onClick={() => setAddMethod('voice')}
+                className={`flex-1 py-2.5 rounded-2xl text-xs font-black transition flex items-center justify-center gap-2 ${
+                  addMethod === 'voice'
                     ? 'bg-emerald-600 text-white shadow-sm'
                     : 'bg-white text-slate-600 hover:bg-slate-100'
                 }`}
               >
-                <Mic className="w-3.5 h-3.5" />
-                <span>{t('methodVoice')}</span>
+                <Mic className="w-4 h-4" />
+                <span>1. Smart Voice Entry (With Auto-Extraction)</span>
               </button>
+
               <button
                 type="button"
                 onClick={() => setAddMethod('manual')}
-                className={`flex-1 py-2 rounded-2xl text-xs font-bold transition ${
+                className={`flex-1 py-2.5 rounded-2xl text-xs font-black transition ${
                   addMethod === 'manual'
                     ? 'bg-slate-900 text-white shadow-sm'
                     : 'bg-white text-slate-600 hover:bg-slate-100'
                 }`}
               >
-                <span>{t('methodManual')}</span>
+                <span>2. Full Manual Entry Form</span>
               </button>
             </div>
 
             <div className="p-6">
-              {addMethod === 'ai' ? (
+              {/* VOICE ENTRY MODE */}
+              {addMethod === 'voice' ? (
                 <div className="space-y-4">
+                  {/* Microphone Action Area */}
+                  <div className="p-4 bg-gradient-to-r from-emerald-50 to-teal-50 border border-emerald-200 rounded-2xl flex items-center justify-between gap-4">
+                    <div>
+                      <span className="text-xs font-extrabold text-emerald-950 block">
+                        Tap Microphone & Speak Product Details
+                      </span>
+                      <p className="text-[11px] text-emerald-800 mt-0.5">
+                        Example: "Add rice, 50 kilograms, purchase price 40 rupees, selling price 55 rupees"
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handleToggleVoiceListening}
+                      className={`p-3.5 rounded-2xl font-black text-xs flex items-center justify-center shadow-md transition shrink-0 ${
+                        isListening
+                          ? 'bg-red-500 text-white animate-pulse'
+                          : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                      }`}
+                      title={isListening ? 'Stop listening' : 'Start microphone'}
+                    >
+                      {isListening ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
+                    </button>
+                  </div>
+
                   <div>
                     <label className="block text-xs font-bold text-slate-700 mb-1">
-                      {language === 'te' ? 'సరుకు వివరాలు టైప్ చేయండి:' : language === 'hi' ? 'सामान का विवरण लिखें:' : 'Type product details naturally:'}
+                      Voice Input Transcript (or edit text directly):
                     </label>
                     <textarea
-                      rows={3}
-                      value={aiInput}
-                      onChange={(e) => setAiInput(e.target.value)}
-                      placeholder='e.g. "10 Lux soaps at 20 rupees each"'
-                      className="w-full p-3.5 rounded-2xl border border-slate-200 text-xs sm:text-sm focus:outline-none focus:border-emerald-500"
+                      rows={2}
+                      value={voiceInput}
+                      onChange={(e) => setVoiceInput(e.target.value)}
+                      className="w-full p-3 rounded-xl border border-slate-200 text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                     />
                   </div>
 
                   <button
                     type="button"
-                    onClick={handleParseAIInput}
-                    className="w-full py-2.5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition"
+                    onClick={() => parseVoiceInputToFields(voiceInput)}
+                    className="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-black transition flex items-center justify-center gap-1.5"
                   >
-                    {language === 'te' ? 'సరుకు వివరాలు సరిచూడండి' : language === 'hi' ? 'विवरण जांचें' : 'Check Item Details'}
+                    <Sparkles className="w-4 h-4 text-emerald-400" />
+                    <span>Extract Parameters & Preview Confirmation</span>
                   </button>
 
-                  {aiParsedPreview && (
-                    <div className="p-4 bg-emerald-50/70 border border-emerald-200 rounded-2xl space-y-2 text-xs text-emerald-950 animate-fadeIn">
-                      <span className="font-bold text-[11px] uppercase tracking-wider block text-emerald-800">
-                        {language === 'te' ? 'సరిచూసి నిర్ధారించండి:' : language === 'hi' ? 'पुष्टि करें:' : 'Preview Details:'}
-                      </span>
-                      <div className="space-y-1">
-                        <div className="flex justify-between">
-                          <span className="text-emerald-700">Product:</span>
-                          <span className="font-bold">{aiParsedPreview.productName}</span>
+                  {/* AUTO-EXTRACTION CONFIRMATION FORM */}
+                  {extractedPreview && (
+                    <div className="p-4 bg-emerald-50/70 border-2 border-emerald-300 rounded-2xl space-y-3 text-xs text-emerald-950 animate-fadeIn">
+                      <div className="flex items-center justify-between pb-2 border-b border-emerald-200">
+                        <span className="font-black text-xs uppercase tracking-wider text-emerald-900">
+                          Auto-Extracted Parameters Confirmation
+                        </span>
+                        <span className="text-[10px] font-bold bg-emerald-200 text-emerald-900 px-2 py-0.5 rounded-full">
+                          Ready to Commit
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <label className="text-[10px] font-bold text-emerald-800 block">Product Name:</label>
+                          <input
+                            type="text"
+                            value={extractedPreview.productName}
+                            onChange={(e) =>
+                              setExtractedPreview({ ...extractedPreview, productName: e.target.value })
+                            }
+                            className="w-full p-2 rounded-lg bg-white border border-emerald-300 font-bold"
+                          />
                         </div>
-                        <div className="flex justify-between">
-                          <span className="text-emerald-700">Quantity:</span>
-                          <span className="font-bold">{aiParsedPreview.quantity} {aiParsedPreview.unit}</span>
+
+                        <div>
+                          <label className="text-[10px] font-bold text-emerald-800 block">Category:</label>
+                          <select
+                            value={extractedPreview.category}
+                            onChange={(e: any) =>
+                              setExtractedPreview({ ...extractedPreview, category: e.target.value })
+                            }
+                            className="w-full p-2 rounded-lg bg-white border border-emerald-300 font-bold"
+                          >
+                            {categories.filter((c) => c !== 'All').map((c) => (
+                              <option key={c} value={c}>{c}</option>
+                            ))}
+                          </select>
                         </div>
-                        <div className="flex justify-between">
-                          <span className="text-emerald-700">Price:</span>
-                          <span className="font-bold">₹{aiParsedPreview.price}</span>
+
+                        <div>
+                          <label className="text-[10px] font-bold text-emerald-800 block">Quantity & Unit:</label>
+                          <div className="flex gap-1.5">
+                            <input
+                              type="number"
+                              value={extractedPreview.quantity}
+                              onChange={(e) =>
+                                setExtractedPreview({ ...extractedPreview, quantity: Number(e.target.value) })
+                              }
+                              className="w-1/2 p-2 rounded-lg bg-white border border-emerald-300 font-black text-slate-900"
+                            />
+                            <input
+                              type="text"
+                              value={extractedPreview.unit}
+                              onChange={(e) =>
+                                setExtractedPreview({ ...extractedPreview, unit: e.target.value })
+                              }
+                              className="w-1/2 p-2 rounded-lg bg-white border border-emerald-300 font-bold"
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="text-[10px] font-bold text-emerald-800 block">Purchase Price (₹):</label>
+                          <input
+                            type="number"
+                            value={extractedPreview.purchasePrice}
+                            onChange={(e) =>
+                              setExtractedPreview({ ...extractedPreview, purchasePrice: Number(e.target.value) })
+                            }
+                            className="w-full p-2 rounded-lg bg-white border border-emerald-300 font-bold"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="text-[10px] font-bold text-emerald-800 block">Selling Price (₹):</label>
+                          <input
+                            type="number"
+                            value={extractedPreview.price}
+                            onChange={(e) =>
+                              setExtractedPreview({ ...extractedPreview, price: Number(e.target.value) })
+                            }
+                            className="w-full p-2 rounded-lg bg-white border border-emerald-300 font-black text-emerald-900"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="text-[10px] font-bold text-emerald-800 block">Generated SKU:</label>
+                          <input
+                            type="text"
+                            value={extractedPreview.sku}
+                            onChange={(e) =>
+                              setExtractedPreview({ ...extractedPreview, sku: e.target.value })
+                            }
+                            className="w-full p-2 rounded-lg bg-white border border-emerald-300 font-mono text-[11px]"
+                          />
                         </div>
                       </div>
 
                       <button
                         type="button"
-                        onClick={handleConfirmAiAdd}
-                        className="mt-3 w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl flex items-center justify-center gap-1 transition shadow-sm"
+                        onClick={handleConfirmVoiceAdd}
+                        className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs rounded-xl flex items-center justify-center gap-1.5 transition shadow-md mt-2"
                       >
                         <Check className="w-4 h-4" />
-                        <span>{t('confirmRecord')}</span>
+                        <span>Confirm & Add to Stock</span>
                       </button>
                     </div>
                   )}
                 </div>
               ) : (
+                /* FULL MANUAL ENTRY FORM */
                 <form onSubmit={handleManualAddSubmit} className="space-y-3.5 text-xs">
                   <div>
-                    <label className="block text-slate-600 font-bold mb-1">{t('productName')}</label>
+                    <label className="block text-slate-700 font-bold mb-1">Product Name *</label>
                     <input
                       type="text"
                       required
                       value={manualName}
                       onChange={(e) => setManualName(e.target.value)}
-                      placeholder="e.g. Rice 25kg"
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                      placeholder="e.g. Sona Masoori Rice (25kg)"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 font-bold"
                     />
                   </div>
 
                   <div className="grid grid-cols-2 gap-3">
                     <div>
-                      <label className="block text-slate-600 font-bold mb-1">{t('category')}</label>
+                      <label className="block text-slate-700 font-bold mb-1">Category</label>
                       <select
                         value={manualCategory}
                         onChange={(e: any) => setManualCategory(e.target.value)}
-                        className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-bold"
                       >
                         {categories.filter((c) => c !== 'All').map((c) => (
-                          <option key={c} value={c}>
-                            {c}
-                          </option>
+                          <option key={c} value={c}>{c}</option>
                         ))}
                       </select>
                     </div>
+
                     <div>
-                      <label className="block text-slate-600 font-bold mb-1">Unit</label>
+                      <label className="block text-slate-700 font-bold mb-1">SKU / Barcode</label>
                       <input
                         type="text"
-                        value={manualUnit}
-                        onChange={(e) => setManualUnit(e.target.value)}
-                        placeholder="packet / piece / kg"
-                        className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                        value={manualSku}
+                        onChange={(e) => setManualSku(e.target.value)}
+                        placeholder="e.g. SKU-RICE-25KG"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-slate-700 font-bold mb-1">Purchase Price (₹) *</label>
+                      <input
+                        type="number"
+                        min="1"
+                        required
+                        value={manualPurchasePrice}
+                        onChange={(e) => setManualPurchasePrice(Number(e.target.value))}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 font-bold"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-slate-700 font-bold mb-1">Selling Price (₹) *</label>
+                      <input
+                        type="number"
+                        min="1"
+                        required
+                        value={manualSellingPrice}
+                        onChange={(e) => setManualSellingPrice(Number(e.target.value))}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 font-black text-emerald-800"
                       />
                     </div>
                   </div>
 
                   <div className="grid grid-cols-3 gap-3">
                     <div>
-                      <label className="block text-slate-600 font-bold mb-1">{t('price')} (₹)</label>
-                      <input
-                        type="number"
-                        min="1"
-                        required
-                        value={manualPrice}
-                        onChange={(e) => setManualPrice(Number(e.target.value))}
-                        className="w-full px-3 py-2 rounded-xl border border-slate-200"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-slate-600 font-bold mb-1">{t('quantity')}</label>
+                      <label className="block text-slate-700 font-bold mb-1">Initial Stock *</label>
                       <input
                         type="number"
                         min="0"
                         required
                         value={manualQuantity}
                         onChange={(e) => setManualQuantity(Number(e.target.value))}
-                        className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 font-bold"
                       />
                     </div>
+
                     <div>
-                      <label className="block text-slate-600 font-bold mb-1">Min Alert</label>
+                      <label className="block text-slate-700 font-bold mb-1">Unit</label>
+                      <input
+                        type="text"
+                        value={manualUnit}
+                        onChange={(e) => setManualUnit(e.target.value)}
+                        placeholder="kg, packet, piece"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-slate-700 font-bold mb-1">Min Stock Alert</label>
                       <input
                         type="number"
                         min="1"
                         value={manualMinStock}
                         onChange={(e) => setManualMinStock(Number(e.target.value))}
-                        className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-slate-700 font-bold mb-1">Supplier / Vendor</label>
+                      <input
+                        type="text"
+                        value={manualSupplier}
+                        onChange={(e) => setManualSupplier(e.target.value)}
+                        placeholder="e.g. Sri Lakshmi Wholesale"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-slate-700 font-bold mb-1">Expiry Date (Optional)</label>
+                      <input
+                        type="date"
+                        value={manualExpiry}
+                        onChange={(e) => setManualExpiry(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300"
                       />
                     </div>
                   </div>
@@ -520,9 +762,10 @@ export const InventoryManagement: React.FC = () => {
                   <div className="pt-3">
                     <button
                       type="submit"
-                      className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs transition"
+                      className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs transition shadow-md flex items-center justify-center gap-1.5"
                     >
-                      {t('confirmRecord')}
+                      <Check className="w-4 h-4" />
+                      <span>Save Product to Store Inventory</span>
                     </button>
                   </div>
                 </form>
@@ -539,15 +782,9 @@ export const InventoryManagement: React.FC = () => {
             <div className="w-12 h-12 rounded-2xl bg-emerald-100 text-emerald-800 flex items-center justify-center mx-auto">
               <RefreshCw className="w-6 h-6" />
             </div>
-            <h3 className="font-black text-slate-900 text-base">
-              {language === 'te' ? 'ఒకేసారి సరుకు పెంచడం' : language === 'hi' ? 'एक साथ स्टॉक जोड़ें' : 'Bulk Shelf Restock'}
-            </h3>
+            <h3 className="font-black text-slate-900 text-base">Bulk Shelf Restock</h3>
             <p className="text-xs text-slate-500">
-              {language === 'te'
-                ? 'తక్కువగా ఉన్న అన్ని సరుకులకు +10 పరిమాణం చేరుతుంది.'
-                : language === 'hi'
-                ? 'कम स्टॉक वाले सभी सामानों में +10 स्टॉक जुड़ जाएगा।'
-                : 'Adds +10 stock to all low stock items automatically.'}
+              Adds +10 stock to all low stock items automatically.
             </p>
             <div className="flex gap-2">
               <button
@@ -567,7 +804,7 @@ export const InventoryManagement: React.FC = () => {
                 }}
                 className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs"
               >
-                Apply (+10)
+                Apply (+10 to Low Stock)
               </button>
             </div>
           </div>

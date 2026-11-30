@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import {
   Store,
@@ -9,35 +9,69 @@ import {
   Plus,
   Minus,
   ArrowLeft,
+  ArrowRight,
   ShieldCheck,
+  Mic,
+  MicOff,
+  Sparkles,
+  QrCode,
+  CheckCircle2,
+  Share2,
+  Download,
+  X,
+  CreditCard,
+  DollarSign,
+  AlertCircle,
 } from 'lucide-react';
 import { storage } from '../../services/storageService';
-import { InventoryItem } from '../../types';
+import { qrService } from '../../services/qrService';
+import { InventoryItem, Order } from '../../types';
 import { useLanguage } from '../../context/LanguageContext';
 
 export const ShopDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const shop = storage.getShopById(id || 'shop-1');
-  const inventory = storage.getInventory(shop?.id);
+  const shop = storage.getShopById(id || 'shop-1') || storage.getShops()[0];
+  const [inventory, setInventory] = useState<InventoryItem[]>(() => storage.getInventory(shop.id));
   const { t, language } = useLanguage();
 
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [basket, setBasket] = useState<Record<string, number>>({});
   const [showCallModal, setShowCallModal] = useState(false);
+  const [showShopQRModal, setShowShopQRModal] = useState(false);
+  const [shopQRDataUrl, setShopQRDataUrl] = useState<string>('');
 
-  if (!shop) {
-    return (
-      <div className="min-h-screen flex items-center justify-center p-4">
-        <div className="text-center">
-          <p className="text-slate-500 mb-4">Shop not found.</p>
-          <Link to="/shops" className="text-emerald-600 font-bold text-sm">
-            ← {t('nearbyShops')}
-          </Link>
-        </div>
-      </div>
-    );
-  }
+  // Voice Shopping State
+  const [isVoiceListening, setIsVoiceListening] = useState(false);
+  const [voiceFeedback, setVoiceFeedback] = useState<string>('');
+  const recognitionRef = useRef<any>(null);
+
+  // Checkout Modal State
+  const [showCheckoutModal, setShowCheckoutModal] = useState(false);
+  const [customerName, setCustomerName] = useState('Akhil Kumar');
+  const [customerPhone, setCustomerPhone] = useState('9876543210');
+  const [deliveryAddress, setDeliveryAddress] = useState('Flat 302, Sai Residency, Tara Nagar, Lingampally');
+  const [paymentMethod, setPaymentMethod] = useState<'cash' | 'upi'>('upi');
+  const [placedOrder, setPlacedOrder] = useState<Order | null>(null);
+
+  useEffect(() => {
+    const update = () => {
+      setInventory(storage.getInventory(shop.id));
+    };
+    const unsub = storage.subscribe(update);
+    return () => unsub();
+  }, [shop.id]);
+
+  // Generate Store QR Code on mount
+  useEffect(() => {
+    let active = true;
+    qrService.generateShopQR(shop.id, shop.name).then((res) => {
+      if (active) setShopQRDataUrl(res.dataUrl);
+    });
+    return () => {
+      active = false;
+    };
+  }, [shop.id, shop.name]);
 
   const categories = ['All', ...Array.from(new Set(inventory.map((i) => i.category)))];
 
@@ -76,29 +110,161 @@ export const ShopDetailPage: React.FC = () => {
     .filter(Boolean);
 
   const basketSubtotal = basketItems.reduce((acc, it) => acc + (it?.itemTotal || 0), 0);
+  const deliveryFee = shop.isDeliveryAvailable ? shop.deliveryFee : 0;
+  const basketTotal = basketSubtotal + deliveryFee;
   const basketItemCount = basketItems.reduce((acc, it) => acc + (it?.requestedQuantity || 0), 0);
 
-  const handleProceedToCheckout = () => {
-    if (basketItems.length === 0) return;
-    navigate(`/checkout/${shop.id}`, {
-      state: {
-        shop,
-        items: basketItems,
-        totalBasketPrice: basketSubtotal,
-      },
+  // Smart Voice Shopping Assistant
+  const handleStartVoiceShopping = () => {
+    const SpeechRecognition =
+      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+
+    if (!SpeechRecognition) {
+      alert('Speech Recognition is not supported on this browser. Please use Chrome or Edge.');
+      return;
+    }
+
+    if (isVoiceListening) {
+      if (recognitionRef.current) {
+        recognitionRef.current.abort();
+      }
+      setIsVoiceListening(false);
+      return;
+    }
+
+    try {
+      const recognition = new SpeechRecognition();
+      recognitionRef.current = recognition;
+      recognition.continuous = false;
+      recognition.interimResults = false;
+      recognition.lang = language === 'te' ? 'te-IN' : language === 'hi' ? 'hi-IN' : 'en-IN';
+
+      recognition.onstart = () => {
+        setIsVoiceListening(true);
+        setVoiceFeedback(
+          language === 'te'
+            ? 'వింటున్నాను... మీకు కావలసిన సరుకులు చెప్పండి (ఉదా: 2 సబ్బులు, 1 పాలు)'
+            : language === 'hi'
+            ? 'सुन रहा हूँ... जो सामान चाहिए बोलें (उदा: 2 साबुन, 1 दूध)'
+            : 'Listening... Speak items you need (e.g. "Add 2 soaps and 1 sunflower oil")'
+        );
+      };
+
+      recognition.onresult = (e: any) => {
+        const spoken = e.results[0][0].transcript;
+        parseAndAddVoiceItems(spoken);
+      };
+
+      recognition.onerror = () => {
+        setIsVoiceListening(false);
+        setVoiceFeedback('Voice recognition timed out. Tap microphone to try again.');
+      };
+
+      recognition.onend = () => {
+        setIsVoiceListening(false);
+      };
+
+      recognition.start();
+    } catch {
+      setIsVoiceListening(false);
+    }
+  };
+
+  const parseAndAddVoiceItems = (transcript: string) => {
+    const lower = transcript.toLowerCase();
+    const matchesFound: string[] = [];
+
+    inventory.forEach((item) => {
+      const pName = item.productName.toLowerCase();
+      // Check for partial keywords
+      const keywords = pName.split(/[\s,()\-]+/).filter((w) => w.length > 2);
+      const isMatched =
+        lower.includes(pName) || keywords.some((kw) => lower.includes(kw));
+
+      if (isMatched) {
+        // Extract number if present before or after
+        let qty = 1;
+        const numberMatch = lower.match(/(\d+)/);
+        if (numberMatch) {
+          qty = parseInt(numberMatch[1], 10);
+        } else if (lower.includes('two') || lower.includes('రెండు') || lower.includes('do')) {
+          qty = 2;
+        } else if (lower.includes('three') || lower.includes('మూడు') || lower.includes('teen')) {
+          qty = 3;
+        }
+
+        updateBasketQty(item, qty);
+        matchesFound.push(`${qty}x ${item.productName}`);
+      }
     });
+
+    if (matchesFound.length > 0) {
+      const msg = `Added ${matchesFound.join(', ')} to your cart!`;
+      setVoiceFeedback(msg);
+      // Speak confirmation
+      if ('speechSynthesis' in window) {
+        const utter = new SpeechSynthesisUtterance(msg);
+        utter.rate = 1.0;
+        window.speechSynthesis.speak(utter);
+      }
+    } else {
+      setVoiceFeedback(`Heard: "${transcript}". No exact match found in current store stock.`);
+    }
+  };
+
+  const handlePlaceOrder = async () => {
+    if (basketItems.length === 0) return;
+
+    const orderData = {
+      shopId: shop.id,
+      shopName: shop.name,
+      customerName,
+      customerPhone,
+      deliveryAddress,
+      orderType: 'delivery' as const,
+      items: basketItems.map((b: any) => ({
+        productName: b.product.productName,
+        quantity: b.requestedQuantity,
+        unitPrice: b.unitPrice,
+        totalPrice: b.itemTotal,
+        isAvailable: true,
+        unit: b.product.unit,
+      })),
+      subtotal: basketSubtotal,
+      deliveryFee,
+      total: basketTotal,
+      status: 'request_sent' as const,
+      estimatedTime: 'Waiting for store confirmation',
+      paymentMethod,
+      paymentStatus: 'pending' as const,
+      notes: 'Customer placed via Smart Store QR Portal',
+    };
+
+    const newOrder = storage.addOrder(orderData);
+    setPlacedOrder(newOrder);
+    setBasket({});
   };
 
   return (
     <div className="min-h-screen bg-slate-50 py-8 px-4 sm:px-6 lg:px-8">
       <div className="max-w-5xl mx-auto space-y-6">
-        <button
-          onClick={() => navigate(-1)}
-          className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-500 hover:text-slate-800 transition"
-        >
-          <ArrowLeft className="w-4 h-4" />
-          <span>Back</span>
-        </button>
+        <div className="flex items-center justify-between">
+          <button
+            onClick={() => navigate(-1)}
+            className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-500 hover:text-slate-800 transition"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>Back to Discovery</span>
+          </button>
+
+          <button
+            onClick={() => setShowShopQRModal(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-slate-800 text-xs font-bold shadow-sm transition"
+          >
+            <QrCode className="w-4 h-4 text-emerald-600" />
+            <span>Store QR & Share</span>
+          </button>
+        </div>
 
         {/* Local Shop Profile Card */}
         <div className="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden">
@@ -152,6 +318,11 @@ export const ShopDetailPage: React.FC = () => {
                   {shop.isDeliveryAvailable ? t('deliveryAvailable') : t('pickupOnly')}
                 </span>
               </div>
+              <div className="h-6 w-px bg-slate-200" />
+              <div>
+                <span className="text-slate-400 block text-[10px] uppercase font-bold">Delivery Fee</span>
+                <span className="font-bold text-slate-900">₹{shop.deliveryFee}</span>
+              </div>
             </div>
 
             <button
@@ -164,6 +335,49 @@ export const ShopDetailPage: React.FC = () => {
           </div>
         </div>
 
+        {/* SMART VOICE SHOPPING BANNER */}
+        <div className="bg-gradient-to-r from-emerald-900 via-slate-900 to-teal-950 text-white rounded-3xl p-5 shadow-lg border border-emerald-500/30 flex flex-col sm:flex-row items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5">
+            <div className="w-12 h-12 rounded-2xl bg-emerald-500/20 text-emerald-400 border border-emerald-400/40 flex items-center justify-center font-black">
+              <Sparkles className="w-6 h-6 text-emerald-400" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h3 className="font-extrabold text-sm sm:text-base text-white">
+                  Smart Voice Shopping Assistant
+                </h3>
+                <span className="bg-emerald-500 text-slate-950 text-[10px] font-black px-2 py-0.5 rounded-full uppercase">
+                  AI Voice
+                </span>
+              </div>
+              <p className="text-xs text-slate-300 mt-0.5">
+                {voiceFeedback || 'Tap mic and speak items: "Add 1 kg rice and 2 packets milk"'}
+              </p>
+            </div>
+          </div>
+
+          <button
+            onClick={handleStartVoiceShopping}
+            className={`px-5 py-3 rounded-2xl font-black text-xs sm:text-sm flex items-center gap-2 transition shadow-lg shrink-0 ${
+              isVoiceListening
+                ? 'bg-red-500 hover:bg-red-600 text-white animate-pulse'
+                : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
+            }`}
+          >
+            {isVoiceListening ? (
+              <>
+                <MicOff className="w-4 h-4" />
+                <span>Listening... Stop</span>
+              </>
+            ) : (
+              <>
+                <Mic className="w-4 h-4 text-slate-950" />
+                <span>Speak to Add Items</span>
+              </>
+            )}
+          </button>
+        </div>
+
         {/* INVENTORY / CATALOG */}
         <div className="space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -172,7 +386,7 @@ export const ShopDetailPage: React.FC = () => {
                 {language === 'te' ? 'దుకాణంలోని సరుకులు & ధరలు' : language === 'hi' ? 'दुकान का सामान और दाम' : 'Store Products & Shelf Stock'}
               </h2>
               <p className="text-xs text-slate-500">
-                {language === 'te' ? 'స్పష్టమైన చిల్లర ధరలు మరియు ప్రస్తుత నిల్వ' : language === 'hi' ? 'दुकान के वास्तविक दाम और उपलब्धता' : 'Transparent retail prices and current shelf stock.'}
+                Live inventory linked directly with store stock.
               </p>
             </div>
 
@@ -219,7 +433,7 @@ export const ShopDetailPage: React.FC = () => {
                         </span>
                       ) : (
                         <span className="text-[10px] font-bold text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded-full">
-                          {t('inStock')} ({item.quantity})
+                          {t('inStock')} ({item.quantity} {item.unit})
                         </span>
                       )}
                     </div>
@@ -262,7 +476,7 @@ export const ShopDetailPage: React.FC = () => {
                     ) : (
                       <button
                         onClick={() => updateBasketQty(item, 1)}
-                        className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-emerald-600 text-white text-xs font-bold transition flex items-center gap-1 shadow-sm"
+                        className="px-3.5 py-1.5 rounded-xl bg-slate-900 hover:bg-emerald-600 text-white text-xs font-bold transition flex items-center gap-1 shadow-sm"
                       >
                         <Plus className="w-3.5 h-3.5" />
                         <span>Add</span>
@@ -276,25 +490,265 @@ export const ShopDetailPage: React.FC = () => {
         </div>
 
         {/* Floating Basket Action Bar */}
-        {basketItemCount > 0 && (
+        {basketItemCount > 0 && !showCheckoutModal && (
           <div className="fixed bottom-6 left-4 right-4 z-30 max-w-xl mx-auto bg-slate-900 text-white rounded-3xl p-4 shadow-2xl flex items-center justify-between border border-slate-700 animate-slideUp">
             <div>
               <span className="text-xs text-emerald-400 font-bold block">
                 {basketItemCount} items selected
               </span>
-              <span className="text-base font-black text-white">Total: ₹{basketSubtotal}</span>
+              <span className="text-base font-black text-white">Total: ₹{basketTotal}</span>
             </div>
 
             <button
-              onClick={handleProceedToCheckout}
+              onClick={() => setShowCheckoutModal(true)}
               className="px-5 py-2.5 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs sm:text-sm flex items-center gap-2 transition shadow-md"
             >
-              <span>{t('orderButton')}</span>
+              <span>View Bill & Order</span>
               <ShoppingBag className="w-4 h-4" />
             </button>
           </div>
         )}
       </div>
+
+      {/* CHECKOUT & DIGITAL BILL QR MODAL */}
+      {showCheckoutModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-lg w-full max-h-[90vh] overflow-y-auto p-6 shadow-2xl border border-slate-200 space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <div>
+                <h3 className="font-black text-slate-900 text-base">Instant Order & Bill Checkout</h3>
+                <p className="text-xs text-slate-500">{shop.name}</p>
+              </div>
+              <button
+                onClick={() => {
+                  setShowCheckoutModal(false);
+                  setPlacedOrder(null);
+                }}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-800"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {placedOrder ? (
+              <div className="text-center py-6 space-y-4">
+                <div className="w-14 h-14 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto">
+                  <CheckCircle2 className="w-8 h-8" />
+                </div>
+                <div>
+                  <h4 className="text-lg font-black text-slate-900">Order Placed Successfully!</h4>
+                  <p className="text-xs text-slate-600 mt-1">
+                    Order <strong>#{placedOrder.orderNumber}</strong> has been sent to {shop.name}. The shopkeeper's AI voice dashboard has been notified.
+                  </p>
+                </div>
+
+                <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 text-left text-xs space-y-1">
+                  <div className="flex justify-between font-bold">
+                    <span>Order Total:</span>
+                    <span className="text-emerald-700 font-black">₹{placedOrder.total}</span>
+                  </div>
+                  <div className="flex justify-between text-slate-600">
+                    <span>Payment:</span>
+                    <span className="uppercase">{placedOrder.paymentMethod}</span>
+                  </div>
+                  <div className="flex justify-between text-slate-600">
+                    <span>Delivery To:</span>
+                    <span>{placedOrder.deliveryAddress}</span>
+                  </div>
+                </div>
+
+                <div className="flex gap-2">
+                  <button
+                    onClick={() => {
+                      setShowCheckoutModal(false);
+                      setPlacedOrder(null);
+                    }}
+                    className="flex-1 py-2.5 rounded-xl border border-slate-300 text-xs font-bold text-slate-700"
+                  >
+                    Close
+                  </button>
+                  <Link
+                    to={`/order-status/${placedOrder.id}`}
+                    className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center justify-center gap-1.5"
+                  >
+                    <span>Track Live Status</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </Link>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {/* Itemized Bill Calculation */}
+                <div>
+                  <span className="text-xs font-extrabold text-slate-700 block mb-2">Itemized Bill Breakdown</span>
+                  <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                    {basketItems.map((item: any, idx) => (
+                      <div
+                        key={idx}
+                        className="flex items-center justify-between p-2 rounded-xl bg-slate-50 border border-slate-100 text-xs"
+                      >
+                        <div>
+                          <span className="font-bold text-slate-800">{item.product.productName}</span>
+                          <span className="text-slate-400 ml-1">× {item.requestedQuantity}</span>
+                        </div>
+                        <span className="font-black text-slate-900">₹{item.itemTotal}</span>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="mt-3 pt-3 border-t border-slate-100 space-y-1 text-xs">
+                    <div className="flex justify-between text-slate-500">
+                      <span>Subtotal:</span>
+                      <span>₹{basketSubtotal}</span>
+                    </div>
+                    <div className="flex justify-between text-slate-500">
+                      <span>Delivery Fee:</span>
+                      <span>₹{deliveryFee}</span>
+                    </div>
+                    <div className="flex justify-between text-base font-black text-slate-900 pt-1 border-t border-slate-200">
+                      <span>Total Payable:</span>
+                      <span className="text-emerald-700">₹{basketTotal}</span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Delivery Information */}
+                <div className="space-y-2 pt-2 border-t border-slate-100 text-xs">
+                  <span className="font-extrabold text-slate-700 block">Customer Information</span>
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={customerName}
+                      onChange={(e) => setCustomerName(e.target.value)}
+                      placeholder="Your Full Name"
+                      className="p-2 rounded-xl bg-slate-50 border border-slate-200 font-bold"
+                    />
+                    <input
+                      type="text"
+                      value={customerPhone}
+                      onChange={(e) => setCustomerPhone(e.target.value)}
+                      placeholder="Mobile Number"
+                      className="p-2 rounded-xl bg-slate-50 border border-slate-200 font-bold"
+                    />
+                  </div>
+                  <input
+                    type="text"
+                    value={deliveryAddress}
+                    onChange={(e) => setDeliveryAddress(e.target.value)}
+                    placeholder="Delivery Address (Flat / House, Colony)"
+                    className="w-full p-2 rounded-xl bg-slate-50 border border-slate-200 font-bold"
+                  />
+                </div>
+
+                {/* Payment Option */}
+                <div className="space-y-2 pt-2 border-t border-slate-100 text-xs">
+                  <span className="font-extrabold text-slate-700 block">Payment Method</span>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setPaymentMethod('upi')}
+                      className={`p-2.5 rounded-xl border text-xs font-extrabold flex items-center justify-center gap-1.5 transition ${
+                        paymentMethod === 'upi'
+                          ? 'border-emerald-500 bg-emerald-50 text-emerald-950'
+                          : 'border-slate-200 bg-white text-slate-700'
+                      }`}
+                    >
+                      <QrCode className="w-4 h-4 text-emerald-600" />
+                      <span>UPI / QR Scan</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPaymentMethod('cash')}
+                      className={`p-2.5 rounded-xl border text-xs font-extrabold flex items-center justify-center gap-1.5 transition ${
+                        paymentMethod === 'cash'
+                          ? 'border-emerald-500 bg-emerald-50 text-emerald-950'
+                          : 'border-slate-200 bg-white text-slate-700'
+                      }`}
+                    >
+                      <DollarSign className="w-4 h-4 text-emerald-600" />
+                      <span>Cash on Delivery</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex gap-2 pt-2">
+                  <button
+                    onClick={() => setShowCheckoutModal(false)}
+                    className="flex-1 py-2.5 rounded-xl border border-slate-300 font-bold text-xs text-slate-700"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    onClick={handlePlaceOrder}
+                    className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs shadow-md transition flex items-center justify-center gap-1.5"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>Place Real Order</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* STORE QR STANDEE MODAL */}
+      {showShopQRModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl p-6 max-w-sm w-full shadow-2xl border border-slate-200 text-center space-y-4">
+            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+              <span className="font-black text-slate-900 text-sm">Official Store QR Standee</span>
+              <button onClick={() => setShowShopQRModal(false)} className="p-1 rounded text-slate-400">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 inline-block">
+              {shopQRDataUrl && (
+                <img
+                  src={shopQRDataUrl}
+                  alt={`${shop.name} QR`}
+                  className="w-56 h-56 mx-auto rounded-xl shadow-sm"
+                />
+              )}
+            </div>
+
+            <div className="text-xs text-slate-600">
+              <p className="font-extrabold text-slate-900">{shop.name}</p>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Scan with any smartphone camera to open live catalog and smart voice ordering.
+              </p>
+            </div>
+
+            <div className="flex gap-2 pt-2">
+              <button
+                onClick={() => {
+                  if (shopQRDataUrl) {
+                    const link = document.createElement('a');
+                    link.href = shopQRDataUrl;
+                    link.download = `${shop.name.replace(/\s+/g, '_')}_QR.png`;
+                    link.click();
+                  }
+                }}
+                className="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition flex items-center justify-center gap-1.5"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Save QR PNG</span>
+              </button>
+              <button
+                onClick={() => {
+                  navigator.clipboard.writeText(window.location.href);
+                  alert('Store Link copied to clipboard!');
+                }}
+                className="flex-1 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold transition flex items-center justify-center gap-1.5"
+              >
+                <Share2 className="w-3.5 h-3.5" />
+                <span>Copy Link</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Call Modal */}
       {showCallModal && (

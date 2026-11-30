@@ -1,6 +1,22 @@
-import React, { useState } from 'react';
-import { Store, MapPin, PhoneCall, Clock, Truck, Building, ShieldCheck, Check } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import {
+  Store,
+  MapPin,
+  PhoneCall,
+  Clock,
+  Truck,
+  Building,
+  ShieldCheck,
+  Check,
+  QrCode,
+  Download,
+  Printer,
+  Share2,
+  Copy,
+  ExternalLink,
+} from 'lucide-react';
 import { storage } from '../../services/storageService';
+import { qrService } from '../../services/qrService';
 import { Shop } from '../../types';
 
 export const ShopProfilePage: React.FC = () => {
@@ -8,6 +24,14 @@ export const ShopProfilePage: React.FC = () => {
     () => storage.getShopById('shop-1') || storage.getShops()[0]
   );
   const [isSaved, setIsSaved] = useState(false);
+  const [shopQRDataUrl, setShopQRDataUrl] = useState<string>('');
+  const [copiedLink, setCopiedLink] = useState(false);
+
+  useEffect(() => {
+    qrService.generateShopQR(shop.id, shop.name).then((res) => {
+      setShopQRDataUrl(res.dataUrl);
+    });
+  }, [shop.id, shop.name]);
 
   // Form states
   const [name, setName] = useState(shop.name);
@@ -61,6 +85,116 @@ export const ShopProfilePage: React.FC = () => {
           <span>Shop settings successfully saved and updated across local discovery!</span>
         </div>
       )}
+
+      {/* OFFICIAL STORE QR STANDEE CARD */}
+      <div className="bg-white rounded-3xl border border-slate-200 shadow-sm p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5">
+            <div className="w-12 h-12 rounded-2xl bg-emerald-50 text-emerald-600 border border-emerald-200 flex items-center justify-center font-black">
+              <QrCode className="w-6 h-6 text-emerald-600" />
+            </div>
+            <div>
+              <h3 className="font-black text-slate-900 text-base">
+                Official Store QR Standee & Smart Catalog
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Print or share this QR code for your counter. Customers can scan to order directly by voice or browse stock.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span className="text-[10px] font-black uppercase bg-emerald-100 text-emerald-800 px-2.5 py-1 rounded-full">
+              Permanent QR
+            </span>
+          </div>
+        </div>
+
+        <div className="flex flex-col sm:flex-row items-center gap-6 pt-3 border-t border-slate-100">
+          <div className="p-3 bg-slate-50 rounded-2xl border border-slate-200 shrink-0">
+            {shopQRDataUrl ? (
+              <img
+                src={shopQRDataUrl}
+                alt="Store QR Code"
+                className="w-40 h-40 rounded-xl shadow-sm"
+              />
+            ) : (
+              <div className="w-40 h-40 flex items-center justify-center text-slate-400 text-xs font-bold">
+                Generating QR...
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-3 flex-1 text-xs">
+            <div>
+              <span className="text-[10px] uppercase font-bold text-slate-400 block">Direct Store URL:</span>
+              <a
+                href={qrService.getShopURL(shop.id)}
+                target="_blank"
+                rel="noreferrer"
+                className="font-extrabold text-emerald-700 hover:underline flex items-center gap-1 mt-0.5 break-all"
+              >
+                <span>{qrService.getShopURL(shop.id)}</span>
+                <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+              </a>
+            </div>
+
+            <div className="flex flex-wrap gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  if (shopQRDataUrl) {
+                    const link = document.createElement('a');
+                    link.href = shopQRDataUrl;
+                    link.download = `${shop.name.replace(/\s+/g, '_')}_QR.png`;
+                    link.click();
+                  }
+                }}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold transition flex items-center gap-1.5 shadow-sm"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Download QR (PNG)</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  window.print();
+                }}
+                className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold transition flex items-center gap-1.5 shadow-sm"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>Print QR Standee</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard.writeText(qrService.getShopURL(shop.id));
+                  setCopiedLink(true);
+                  setTimeout(() => setCopiedLink(false), 2000);
+                }}
+                className="px-3.5 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 font-bold transition flex items-center gap-1.5"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>{copiedLink ? 'Copied!' : 'Copy Link'}</span>
+              </button>
+
+              <a
+                href={`https://wa.me/?text=${encodeURIComponent(
+                  `Order fresh groceries and essentials directly from ${shop.name} online: ${qrService.getShopURL(shop.id)}`
+                )}`}
+                target="_blank"
+                rel="noreferrer"
+                className="px-3.5 py-2 rounded-xl bg-green-50 hover:bg-green-100 text-green-700 border border-green-200 font-bold transition flex items-center gap-1.5"
+              >
+                <Share2 className="w-3.5 h-3.5" />
+                <span>WhatsApp</span>
+              </a>
+            </div>
+          </div>
+        </div>
+      </div>
 
       <form onSubmit={handleSave} className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-5 text-xs">
         <h3 className="font-bold text-slate-900 text-sm pb-2 border-b border-slate-100">

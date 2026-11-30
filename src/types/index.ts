@@ -34,7 +34,8 @@ export interface InventoryItem {
   shopId: string;
   productName: string;
   category: ProductCategory;
-  price: number;
+  price: number; // Selling price
+  purchasePrice?: number; // Cost price
   quantity: number;
   unit: string; // e.g. "packet", "piece", "kg", "bottle"
   minStockLevel: number;
@@ -42,6 +43,11 @@ export interface InventoryItem {
   lastUpdated: string;
   description?: string;
   brand?: string;
+  sku?: string;
+  barcode?: string;
+  supplier?: string;
+  expiryDate?: string;
+  imageUrl?: string;
 }
 
 export interface Customer {
@@ -52,6 +58,8 @@ export interface Customer {
   khataBalance: number; // positive means customer owes shopkeeper
   totalOrders: number;
   lastVisit: string;
+  qrReference?: string;
+  qrCodeDataUrl?: string;
 }
 
 export interface OrderItem {
@@ -64,13 +72,48 @@ export interface OrderItem {
 }
 
 export type OrderStatus =
-  | 'request_sent'
-  | 'shop_accepted'
-  | 'preparing'
-  | 'ready'
-  | 'out_for_delivery'
-  | 'completed'
-  | 'rejected';
+  | 'request_sent' // New order placed by customer
+  | 'shop_accepted' // Accepted by shopkeeper
+  | 'preparing' // Packing started (countdown timer running)
+  | 'ready' // Ready for pickup
+  | 'waiting_for_partner' // Waiting for delivery partner
+  | 'partner_assigned' // Partner assigned & en-route to store
+  | 'picked_up' // Handed over to partner
+  | 'out_for_delivery' // Partner out for delivery
+  | 'delivered' // Delivered to customer
+  | 'completed' // Order completed & archived
+  | 'rejected' // Rejected by shopkeeper
+  | 'cancelled'; // Cancelled by customer/system
+
+export interface OrderStatusHistoryItem {
+  status: OrderStatus;
+  timestamp: string;
+  note?: string;
+}
+
+export interface DeliveryPartner {
+  id: string;
+  name: string;
+  phone: string;
+  vehicle: string;
+  vehicleNumber: string;
+  status: 'available' | 'busy' | 'offline';
+  rating: number;
+  totalDeliveries: number;
+}
+
+export interface OrderDeliveryAssignment {
+  partnerId: string;
+  partnerName: string;
+  partnerPhone: string;
+  vehicle: string;
+  vehicleNumber?: string;
+  status: 'assigned' | 'arrived' | 'picked_up' | 'out_for_delivery' | 'delivered';
+  assignedAt: string;
+  arrivedAt?: string;
+  pickedUpAt?: string;
+  deliveredAt?: string;
+}
 
 export interface OrderVoiceLog {
   timestamp: string;
@@ -80,7 +123,7 @@ export interface OrderVoiceLog {
 
 export interface Order {
   id: string;
-  orderNumber: string; // e.g., "LS-1024"
+  orderNumber: string; // e.g., "IMP-101", "LS-1024"
   shopId: string;
   shopName: string;
   customerName: string;
@@ -96,8 +139,39 @@ export interface Order {
   estimatedTime: string;
   notes?: string;
   statusNotes?: string;
+  
+  // Workflow & Countdown Timer Fields
   packagingTimeMinutes?: number;
+  prepDurationMinutes?: number;
+  prepDeadline?: number; // Unix epoch ms
+  packingStartTime?: string;
+  readyTime?: string;
+  waitingPartnerStartTime?: number;
+
+  // Delivery Partner
+  deliveryPartner?: OrderDeliveryAssignment;
+  partnerStatus?: string;
+
+  // Payment Tracking
+  paymentMethod?: 'cash' | 'upi' | 'qr' | 'online';
+  paymentStatus?: 'pending' | 'completed';
+  paymentVerified?: boolean;
+  paidAmount?: number;
+
+  // Timestamps & Audit
+  acceptedAt?: string;
+  packingStartedAt?: string;
+  readyAt?: string;
+  partnerAssignedAt?: string;
+  deliveredAt?: string;
+  completedAt?: string;
   lastUpdatedStatus?: string;
+  statusHistory?: OrderStatusHistoryItem[];
+
+  // QR Code & Retrieval
+  qrReference?: string;
+  qrCodeDataUrl?: string;
+
   voiceLog?: OrderVoiceLog[];
 }
 
@@ -142,6 +216,10 @@ export interface KhataTransaction {
   credit: number; // Payment received (reduces balance)
   previousBalance: number;
   remainingBalance: number;
+  paymentMethod?: 'cash' | 'upi' | 'qr' | 'bank_transfer';
+  paymentStatus?: 'paid' | 'due' | 'partial';
+  billNumber?: string;
+  receiptNumber?: string;
   notes?: string;
 }
 

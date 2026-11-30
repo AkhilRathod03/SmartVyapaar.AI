@@ -245,28 +245,32 @@ export const VoiceInputModal: React.FC<VoiceInputModalProps> = ({
         return;
       }
 
-      const hadExistingRec = Boolean(recognitionRef.current);
-      cleanupRecognition(true);
-      const mySessionId = sessionIdRef.current;
-
-      if (hadExistingRec) {
-        await new Promise((resolve) => setTimeout(resolve, 120));
+      // Abort previous instance if any
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.abort();
+        } catch {}
+        recognitionRef.current = null;
       }
 
-      if (sessionIdRef.current !== mySessionId || !isOpenRef.current || !wantListeningRef.current) {
-        return;
+      // Try triggering audio permission explicitly via getUserMedia to unlock hardware in browser
+      try {
+        if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+          const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          stream.getTracks().forEach((t) => t.stop());
+        }
+      } catch (e: any) {
+        if (e.name === 'NotAllowedError' || e.name === 'PermissionDeniedError') {
+          wantListeningRef.current = false;
+          setIsInitializing(false);
+          setIsListening(false);
+          setSpeechError(getLocalizedError('denied'));
+          return;
+        }
       }
 
-      const permState = await ensureMicrophonePermission();
-      if (sessionIdRef.current !== mySessionId || !isOpenRef.current || !wantListeningRef.current) {
-        return;
-      }
-
-      if (permState !== 'ok') {
-        wantListeningRef.current = false;
+      if (!isOpenRef.current || !wantListeningRef.current) {
         setIsInitializing(false);
-        setIsListening(false);
-        setSpeechError(getLocalizedError(permState));
         return;
       }
 
@@ -278,20 +282,15 @@ export const VoiceInputModal: React.FC<VoiceInputModalProps> = ({
         recognition.lang = selectedVoiceLangRef.current;
         recognitionRef.current = recognition;
 
-        let sessionHadSpeech = false;
-        let sessionError: string | null = null;
         lastStartAtRef.current = Date.now();
 
         recognition.onstart = () => {
-          if (sessionIdRef.current !== mySessionId) return;
           setIsInitializing(false);
           setIsListening(true);
           setSpeechError(null);
         };
 
         recognition.onresult = (event: any) => {
-          if (sessionIdRef.current !== mySessionId) return;
-          sessionHadSpeech = true;
           noSpeechRetryCountRef.current = 0;
 
           let finalTranscript = '';
@@ -314,9 +313,9 @@ export const VoiceInputModal: React.FC<VoiceInputModalProps> = ({
             if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
             silenceTimerRef.current = setTimeout(() => {
               if (
-                sessionIdRef.current === mySessionId &&
                 transcriptRef.current.trim().length >= 2 &&
-                !hasCommittedRef.current
+                !hasCommittedRef.current &&
+                isOpenRef.current
               ) {
                 commitQuery(transcriptRef.current.trim());
               }
@@ -325,9 +324,7 @@ export const VoiceInputModal: React.FC<VoiceInputModalProps> = ({
         };
 
         recognition.onerror = (event: any) => {
-          if (sessionIdRef.current !== mySessionId) return;
           const errCode = event?.error || 'unknown';
-          sessionError = errCode;
           console.warn('VoiceInputModal SpeechRecognition error:', errCode);
 
           if (errCode === 'not-allowed' || errCode === 'service-not-allowed') {
@@ -347,16 +344,10 @@ export const VoiceInputModal: React.FC<VoiceInputModalProps> = ({
             setSpeechError(getLocalizedError('network'));
           } else if (errCode === 'no-speech') {
             // Keep mic enabled gracefully when user pauses before speaking
-          } else if (errCode !== 'aborted') {
-            wantListeningRef.current = false;
-            setIsInitializing(false);
-            setIsListening(false);
-            setSpeechError(getLocalizedError(errCode));
           }
         };
 
         recognition.onend = () => {
-          if (sessionIdRef.current !== mySessionId) return;
           recognitionRef.current = null;
 
           if (!wantListeningRef.current || !isOpenRef.current || hasCommittedRef.current) {
@@ -365,17 +356,17 @@ export const VoiceInputModal: React.FC<VoiceInputModalProps> = ({
             return;
           }
 
-          if (sessionHadSpeech && transcriptRef.current.trim().length >= 2) {
+          if (transcriptRef.current.trim().length >= 2) {
             commitQuery(transcriptRef.current.trim());
             return;
           }
 
           // Keep microphone connection continuously active without drops
           startTimerRef.current = setTimeout(() => {
-            if (wantListeningRef.current && isOpenRef.current && sessionIdRef.current === mySessionId) {
+            if (wantListeningRef.current && isOpenRef.current) {
               startListening(true);
             }
-          }, 160);
+          }, 150);
         };
 
         recognition.start();
@@ -387,7 +378,7 @@ export const VoiceInputModal: React.FC<VoiceInputModalProps> = ({
         setSpeechError(getLocalizedError('start-failed'));
       }
     },
-    [cleanupRecognition, commitQuery, language]
+    [commitQuery, language]
   );
 
   const stopListening = () => {
