@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import {
-  Mic,
   Search,
   ArrowRight,
   Store,
@@ -53,39 +52,146 @@ export const LandingPage: React.FC = () => {
             {t('heroSubtitle')}
           </p>
 
-          {/* Round IMPULX Voice Search Button above Search Box */}
+          {/* Organic Layered IMPULX AI Voice Button (Matching Reference Design) */}
           <div className="mt-8 flex flex-col items-center">
-            <div className="relative flex items-center justify-center">
-              {/* Outer pulse & soundwave rings matching portal emerald/teal theme */}
-              <span className="absolute w-36 h-36 sm:w-44 sm:h-44 rounded-full border border-emerald-400/20 animate-ping [animation-duration:2.8s] pointer-events-none" />
-              <span className="absolute w-32 h-32 sm:w-36 sm:h-36 rounded-full border border-emerald-400/35 pointer-events-none" />
-              <span className="hidden sm:block absolute -left-9 w-5 h-12 rounded-l-full border-l-2 border-emerald-400/50 pointer-events-none" />
-              <span className="hidden sm:block absolute -left-14 w-5 h-16 rounded-l-full border-l-2 border-emerald-400/25 pointer-events-none" />
-              <span className="hidden sm:block absolute -right-9 w-5 h-12 rounded-r-full border-r-2 border-emerald-400/50 pointer-events-none" />
-              <span className="hidden sm:block absolute -right-14 w-5 h-16 rounded-r-full border-r-2 border-emerald-400/25 pointer-events-none" />
-
-              <button
-                type="button"
-                onClick={() => setIsVoiceOpen(true)}
-                title={t('speakButton')}
-                aria-label={t('speakButton')}
-                className="group relative w-28 h-28 sm:w-32 sm:h-32 rounded-full bg-gradient-to-b from-emerald-500 via-emerald-600 to-teal-700 hover:from-emerald-400 hover:via-emerald-500 hover:to-teal-600 text-white border-2 border-emerald-300/80 shadow-[0_0_35px_rgba(16,185,129,0.45)] hover:shadow-[0_0_50px_rgba(16,185,129,0.75)] flex flex-col items-center justify-center gap-1 transition-all duration-300 hover:scale-105 active:scale-95 focus:outline-none focus:ring-4 focus:ring-emerald-400/50"
+            <button
+              type="button"
+              onClick={() => setIsVoiceOpen(true)}
+              title={t('speakButton')}
+              aria-label="IMPULX AI — Hold to Speak"
+              className="impulx-blob-float group relative w-[310px] sm:w-[380px] h-[162px] sm:h-[196px] flex items-center justify-center focus:outline-none cursor-pointer transition-transform duration-300 hover:scale-[1.03] active:scale-[0.97]"
+            >
+              {/* Layered Organic SVG Silhouette & Glow */}
+              <svg
+                viewBox="0 0 420 220"
+                className="absolute inset-0 w-full h-full overflow-visible drop-shadow-[0_0_28px_rgba(16,185,129,0.45)] group-hover:drop-shadow-[0_0_40px_rgba(20,184,166,0.7)] transition-all duration-300"
+                aria-hidden="true"
               >
-                <span className="absolute inset-1.5 rounded-full border border-white/25 pointer-events-none" />
-                <Mic className="w-9 h-9 sm:w-10 sm:h-10 text-white drop-shadow-md group-hover:scale-110 transition-transform" />
-                <span className="text-[11px] sm:text-xs font-black tracking-[0.2em] uppercase text-white/95 drop-shadow">
-                  IMPULX
-                </span>
-              </button>
-            </div>
+                <defs>
+                  {/* Back translucent glass halo gradients */}
+                  <linearGradient id="impulxBackGrad1" x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" stopColor="#2dd4bf" stopOpacity="0.42" />
+                    <stop offset="55%" stopColor="#0f766e" stopOpacity="0.28" />
+                    <stop offset="100%" stopColor="#134e4a" stopOpacity="0.2" />
+                  </linearGradient>
+                  <linearGradient id="impulxBackGrad2" x1="15%" y1="100%" x2="85%" y2="0%">
+                    <stop offset="0%" stopColor="#14b8a6" stopOpacity="0.22" />
+                    <stop offset="100%" stopColor="#5eead4" stopOpacity="0.36" />
+                  </linearGradient>
 
-            <p className="mt-4 text-xs sm:text-sm font-bold text-emerald-300 tracking-wide">
-              {language === 'te'
-                ? 'మాట్లాడి సరుకులు అడగడానికి IMPULX బటన్ నొక్కండి'
-                : language === 'hi'
-                ? 'बोलकर सामान पूछने के लिए IMPULX बटन दबाएं'
-                : 'Tap IMPULX to speak & ask for products'}
-            </p>
+                  {/* Main glossy emerald-to-deep-teal body gradient */}
+                  <linearGradient id="impulxMainGrad" x1="6%" y1="35%" x2="96%" y2="75%">
+                    <stop offset="0%" stopColor="#34f5b2" />
+                    <stop offset="28%" stopColor="#10b981" />
+                    <stop offset="68%" stopColor="#047857" />
+                    <stop offset="100%" stopColor="#033b35" />
+                  </linearGradient>
+
+                  {/* Bright cyan-mint left-lobe inner aura */}
+                  <radialGradient id="impulxLeftGlow" cx="25%" cy="48%" r="48%">
+                    <stop offset="0%" stopColor="#a7f3d0" stopOpacity="0.72" />
+                    <stop offset="55%" stopColor="#10b981" stopOpacity="0.22" />
+                    <stop offset="100%" stopColor="#047857" stopOpacity="0" />
+                  </radialGradient>
+
+                  {/* Glossy specular top-left rim highlight */}
+                  <linearGradient id="impulxRimGrad" x1="10%" y1="0%" x2="90%" y2="100%">
+                    <stop offset="0%" stopColor="#ecfdf5" stopOpacity="0.98" />
+                    <stop offset="35%" stopColor="#6ee7b7" stopOpacity="0.8" />
+                    <stop offset="75%" stopColor="#14b8a6" stopOpacity="0.4" />
+                    <stop offset="100%" stopColor="#2dd4bf" stopOpacity="0.55" />
+                  </linearGradient>
+                </defs>
+
+                {/* Back Halo Layer 1: Left-high organic crest + bottom cradle */}
+                <path
+                  d="M 28 118 C 28 66, 76 18, 134 18 C 186 18, 224 44, 276 44 C 334 44, 390 74, 390 120 C 390 166, 336 186, 276 186 C 230 186, 198 206, 146 206 C 78 206, 28 168, 28 118 Z"
+                  fill="url(#impulxBackGrad1)"
+                  stroke="#5eead4"
+                  strokeOpacity="0.18"
+                  strokeWidth="1"
+                />
+
+                {/* Back Halo Layer 2: Right-shifted translucent glass lobe */}
+                <path
+                  d="M 42 114 C 42 68, 86 40, 142 40 C 194 40, 232 32, 294 32 C 356 32, 398 72, 398 116 C 398 164, 348 192, 286 192 C 238 192, 194 176, 140 176 C 84 176, 42 158, 42 114 Z"
+                  fill="url(#impulxBackGrad2)"
+                  stroke="#99f6e4"
+                  strokeOpacity="0.22"
+                  strokeWidth="1"
+                />
+
+                {/* Main Organic Double-Lobe Blob */}
+                <path
+                  d="M 38 118 C 38 74, 66 42, 114 42 C 160 42, 184 58, 214 58 C 244 58, 278 48, 314 48 C 358 48, 384 78, 384 116 C 384 154, 356 180, 316 180 C 276 180, 246 168, 214 168 C 182 168, 156 184, 114 184 C 66 184, 38 156, 38 118 Z"
+                  fill="url(#impulxMainGrad)"
+                />
+                {/* Inner radial glow */}
+                <path
+                  d="M 38 118 C 38 74, 66 42, 114 42 C 160 42, 184 58, 214 58 C 244 58, 278 48, 314 48 C 358 48, 384 78, 384 116 C 384 154, 356 180, 316 180 C 276 180, 246 168, 214 168 C 182 168, 156 184, 114 184 C 66 184, 38 156, 38 118 Z"
+                  fill="url(#impulxLeftGlow)"
+                />
+                {/* Glossy specular edge stroke */}
+                <path
+                  d="M 38 118 C 38 74, 66 42, 114 42 C 160 42, 184 58, 214 58 C 244 58, 278 48, 314 48 C 358 48, 384 78, 384 116 C 384 154, 356 180, 316 180 C 276 180, 246 168, 214 168 C 182 168, 156 184, 114 184 C 66 184, 38 156, 38 118 Z"
+                  fill="none"
+                  stroke="url(#impulxRimGrad)"
+                  strokeWidth="3.2"
+                />
+
+                {/* Top-right 3 glowing cyan accent dashes */}
+                <g stroke="#22d3ee" strokeWidth="4.5" strokeLinecap="round" className="drop-shadow-[0_0_8px_rgba(34,211,238,0.95)]">
+                  <line x1="342" y1="30" x2="345" y2="12" />
+                  <line x1="358" y1="36" x2="371" y2="21" />
+                  <line x1="369" y1="49" x2="387" y2="43" />
+                </g>
+              </svg>
+
+              {/* Foreground Crisp Icon + Divider + Text */}
+              <div className="relative z-10 flex items-center justify-center gap-4 sm:gap-5 px-7 pt-1">
+                {/* Classic Bold Microphone Vector matching reference */}
+                <svg
+                  viewBox="0 0 48 64"
+                  className="w-10 h-12 sm:w-12 sm:h-14 text-white drop-shadow-[0_2px_10px_rgba(255,255,255,0.45)] group-hover:scale-105 transition-transform shrink-0"
+                  fill="none"
+                  aria-hidden="true"
+                >
+                  {/* Mic Capsule */}
+                  <rect x="15" y="5" width="18" height="31" rx="9" fill="currentColor" />
+                  {/* Mic Cradle U-Arc */}
+                  <path
+                    d="M9 28 C9 37.5, 15.7 44.5, 24 44.5 C 32.3 44.5, 39 37.5, 39 28"
+                    stroke="currentColor"
+                    strokeWidth="4.2"
+                    strokeLinecap="round"
+                  />
+                  {/* Stem */}
+                  <line x1="24" y1="44.5" x2="24" y2="55" stroke="currentColor" strokeWidth="4.2" strokeLinecap="round" />
+                  {/* Stand Base */}
+                  <line x1="14" y1="55.5" x2="34" y2="55.5" stroke="currentColor" strokeWidth="4.5" strokeLinecap="round" />
+                </svg>
+
+                {/* Crisp Vertical Divider */}
+                <span
+                  aria-hidden="true"
+                  className="w-[1.5px] h-14 sm:h-16 bg-white/55 rounded-full shrink-0"
+                />
+
+                {/* Right Text Block */}
+                <div className="text-left">
+                  <span className="block text-[22px] sm:text-[27px] font-black tracking-tight uppercase text-white leading-none drop-shadow-sm">
+                    IMPULX AI
+                  </span>
+                  <span className="block text-sm sm:text-[17px] font-semibold text-emerald-100/95 mt-1.5 tracking-normal">
+                    {language === 'te'
+                      ? 'మాట్లాడటానికి నొక్కండి'
+                      : language === 'hi'
+                      ? 'बोलने के लिए दबाएं'
+                      : 'Hold to Speak'}
+                  </span>
+                </div>
+              </div>
+            </button>
           </div>
 
           {/* Quick sample chips in local languages */}

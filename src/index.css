@@ -41,3 +41,16 @@
   animation: aiGlow 3s infinite ease-in-out;
 }
 
+@keyframes blobFloat {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
+.impulx-blob-float {
+  animation: blobFloat 5s ease-in-out infinite;
+}
+
