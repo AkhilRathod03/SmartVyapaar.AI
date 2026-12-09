@@ -151,7 +151,7 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
     try {
       const saved = localStorage.getItem('impulx_shopkeeper_voice_lang');
       if (saved === 'te-IN' || saved === 'hi-IN' || saved === 'en-IN') return saved;
-    } catch {}
+    } catch { }
     // Default to Telugu for local Kirana shopkeeper
     return language === 'hi' ? 'hi-IN' : language === 'en' ? 'te-IN' : 'te-IN';
   });
@@ -173,15 +173,15 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
     setVoiceLang(newLang);
     try {
       localStorage.setItem('impulx_shopkeeper_voice_lang', newLang);
-    } catch {}
+    } catch { }
     // IMPORTANT: Do NOT call setLanguage()! Keeps sidebar language independent!
 
     const greeting =
       newLang === 'te-IN'
         ? 'తెలుగు వాయిస్ అసిస్టెంట్ ఆన్ అయ్యింది'
         : newLang === 'hi-IN'
-        ? 'हिंदी वॉइस असिस्टेंट सक्रिय है'
-        : 'English voice assistant activated';
+          ? 'हिंदी वॉइस असिस्टेंट सक्रिय है'
+          : 'English voice assistant activated';
     speakAI(greeting, undefined, newLang);
   };
 
@@ -215,7 +215,7 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
       osc2.start(ctx.currentTime + 0.15);
       osc1.stop(ctx.currentTime + 0.8);
       osc2.stop(ctx.currentTime + 0.8);
-    } catch {}
+    } catch { }
   };
 
   // Text-To-Speech with Dynamic Language Voice and Automatic 2-Way Resume
@@ -233,7 +233,7 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
       if (recognitionRef.current && isRecognitionRunningRef.current) {
         try {
           recognitionRef.current.abort();
-        } catch {}
+        } catch { }
         isRecognitionRunningRef.current = false;
       }
 
@@ -315,7 +315,7 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
     if (recognitionRef.current) {
       try {
         recognitionRef.current.abort();
-      } catch {}
+      } catch { }
     }
     isRecognitionRunningRef.current = false;
     setIsListening(false);
@@ -419,7 +419,7 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
               ) {
                 startListening();
               }
-            } catch {}
+            } catch { }
           }, 150);
         }
       };
@@ -453,8 +453,8 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
       voiceLang === 'te-IN'
         ? '● లైవ్ 2-వే AI సంభాషణ ఆన్ లో ఉంది — మాట్లాడండి...'
         : voiceLang === 'hi-IN'
-        ? '● लाइव 2-वे AI बातचीत सक्रिय है — बोलिए...'
-        : '● Live 2-Way AI Conversation Active — Speak anytime...'
+          ? '● लाइव 2-वे AI बातचीत सक्रिय है — बोलिए...'
+          : '● Live 2-Way AI Conversation Active — Speak anytime...'
     );
     startListening();
   };
@@ -503,11 +503,11 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
         newIncomingOrders.length > 0
           ? newIncomingOrders[0]
           : allOrders.find(
-              (o) =>
-                o.status === 'shop_accepted' ||
-                o.status === 'preparing' ||
-                o.status === 'ready'
-            );
+            (o) =>
+              o.status === 'shop_accepted' ||
+              o.status === 'preparing' ||
+              o.status === 'ready'
+          );
 
       if (pendingOrder) {
         setActiveVoiceOrder(pendingOrder);
@@ -529,15 +529,15 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
             voiceLang === 'te-IN'
               ? `నమస్కారం అండి! ${pendingOrder.customerName} నుండి కొత్త ఆర్డర్ వచ్చింది. కావాల్సినవి: ${spokenItemsSummary}. మొత్తం ₹${pendingOrder.total}. మీ దగ్గర ఈ సరుకులు అందుబాటులో ఉన్నాయా? ఆర్డర్ అంగీకరిస్తారా?`
               : voiceLang === 'hi-IN'
-              ? `नमस्ते जी! ${pendingOrder.customerName} से नया ऑर्डर आया है: ${spokenItemsSummary}। कुल राशि ₹${pendingOrder.total}। क्या यह सामान उपलब्ध है? क्या आप ऑर्डर स्वीकार करते हैं?`
-              : `Hey! You got a new order from ${pendingOrder.customerName} for ${spokenItemsSummary}. Total ₹${pendingOrder.total}. Are these items available with you and ready to accept?`;
+                ? `नमस्ते जी! ${pendingOrder.customerName} से नया ऑर्डर आया है: ${spokenItemsSummary}। कुल राशि ₹${pendingOrder.total}। क्या यह सामान उपलब्ध है? क्या आप ऑर्डर स्वीकार करते हैं?`
+                : `Hey! You got a new order from ${pendingOrder.customerName} for ${spokenItemsSummary}. Total ₹${pendingOrder.total}. Are these items available with you and ready to accept?`;
 
           setAssistantStatus(
             voiceLang === 'te-IN'
               ? 'కొత్త ఆర్డర్ వచ్చింది! మీ సమాధానం కోసం వింటున్నాను...'
               : voiceLang === 'hi-IN'
-              ? 'नया ऑर्डर आया! आपके जवाब का इंतजार है...'
-              : 'New order received! Waiting for your voice confirmation...'
+                ? 'नया ऑर्डर आया! आपके जवाब का इंतजार है...'
+                : 'New order received! Waiting for your voice confirmation...'
           );
 
           // Speak prompt aloud, then start listening only if not manually paused
@@ -581,18 +581,18 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
             }
           }
         };
-      } catch {}
+      } catch { }
     }
 
     return () => {
       try {
         channel?.close();
-      } catch {}
+      } catch { }
       if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
       if (recognitionRef.current) {
         try {
           recognitionRef.current.abort();
-        } catch {}
+        } catch { }
       }
       if ('speechSynthesis' in window) {
         window.speechSynthesis.cancel();
@@ -1226,8 +1226,8 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
           detected.dialect === 'te' || detected.dialect === 'tenglish'
             ? 'ఆర్డర్ తిరస్కరించబడింది. కస్టమర్‌కి సమాచారం పంపాను.'
             : detected.dialect === 'hi' || detected.dialect === 'hinglish'
-            ? 'ऑर्डर रद्द कर दिया गया है।'
-            : 'Order rejected. Customer notified.';
+              ? 'ऑर्डर रद्द कर दिया गया है।'
+              : 'Order rejected. Customer notified.';
         speakAI(aiReply, undefined, detected.langCode);
         return;
       }
@@ -1247,7 +1247,7 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
       setVoiceLang(result.switchLang);
       try {
         localStorage.setItem('impulx_shopkeeper_voice_lang', result.switchLang);
-      } catch {}
+      } catch { }
     }
 
     setAssistantStatus(result.reply.substring(0, 95));
@@ -1369,11 +1369,10 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
                 window.speechSynthesis.cancel();
               }
             }}
-            className={`p-2 rounded-xl border transition ${
-              isSoundMuted
+            className={`p-2 rounded-xl border transition ${isSoundMuted
                 ? 'bg-slate-800 border-slate-700 text-slate-400'
                 : 'bg-emerald-950/80 border-emerald-500/50 text-emerald-300'
-            }`}
+              }`}
             title={isSoundMuted ? 'Unmute AI Voice' : 'Mute AI Voice'}
           >
             {isSoundMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
@@ -1447,8 +1446,8 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
                 {voiceLang === 'te-IN'
                   ? 'మీరు ఏదైనా మాట్లాడండి — స్టాక్, అమ్మకాలు, ఖాతా బాకీలు, ధరలు ఏ వివరమైనా AI సమాధానం ఇస్తుంది.'
                   : voiceLang === 'hi-IN'
-                  ? 'आप बोलकर कुछ भी पूछें — स्टॉक, दैनिक बिक्री, उधारी, दाम आदि की पूरी जानकारी AI तुरंत देगा।'
-                  : 'Speak naturally anytime — ask about sales, low stock, customer khata dues, prices, or orders.'}
+                    ? 'आप बोलकर कुछ भी पूछें — स्टॉक, दैनिक बिक्री, उधारी, दाम आदि की पूरी जानकारी AI तुरंत देगा।'
+                    : 'Speak naturally anytime — ask about sales, low stock, customer khata dues, prices, or orders.'}
               </p>
             </div>
           </div>
@@ -1494,8 +1493,8 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
               {voiceLang === 'te-IN'
                 ? 'AI మీ మాట వినడానికి సిద్ధంగా ఉంది. క్రింది బటన్లను నొక్కండి లేదా మైక్రోఫోన్‌లో నేరుగా మాట్లాడండి.'
                 : voiceLang === 'hi-IN'
-                ? 'AI आपकी बात सुनने के लिए तैयार है। नीचे दिए गए बटन दबाएं या सीधे बोलें।'
-                : 'Live 2-way AI is listening. Speak your query aloud or tap any sample below.'}
+                  ? 'AI आपकी बात सुनने के लिए तैयार है। नीचे दिए गए बटन दबाएं या सीधे बोलें।'
+                  : 'Live 2-way AI is listening. Speak your query aloud or tap any sample below.'}
             </span>
           </div>
         )}
@@ -1548,13 +1547,12 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
                     Order #{activeVoiceOrder.orderNumber}
                   </span>
                   <span
-                    className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase ${
-                      activeVoiceOrder.status === 'request_sent'
+                    className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase ${activeVoiceOrder.status === 'request_sent'
                         ? 'bg-amber-100 text-amber-900'
                         : activeVoiceOrder.status === 'preparing'
-                        ? 'bg-blue-100 text-blue-900'
-                        : 'bg-emerald-100 text-emerald-900'
-                    }`}
+                          ? 'bg-blue-100 text-blue-900'
+                          : 'bg-emerald-100 text-emerald-900'
+                      }`}
                   >
                     {activeVoiceOrder.status.replace('_', ' ')}
                   </span>
@@ -1585,8 +1583,8 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
                 voiceLang === 'te-IN'
                   ? it.unit === 'piece' ? 'పీసులు' : it.unit === 'packet' ? 'ప్యాకెట్' : it.unit || 'యూనిట్లు'
                   : voiceLang === 'hi-IN'
-                  ? it.unit === 'piece' ? 'पीस' : it.unit === 'packet' ? 'पैकेट' : it.unit || 'यूनिट'
-                  : `${it.quantity > 1 && it.unit === 'piece' ? 'pieces' : it.unit || 'units'}`;
+                    ? it.unit === 'piece' ? 'पीस' : it.unit === 'packet' ? 'पैकेट' : it.unit || 'यूनिट'
+                    : `${it.quantity > 1 && it.unit === 'piece' ? 'pieces' : it.unit || 'units'}`;
 
               return (
                 <span
@@ -1611,8 +1609,8 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
                   {voiceLang === 'te-IN'
                     ? 'impulx.ai లైవ్ వాయిస్ గైడెన్స్ (చెప్పండి):'
                     : voiceLang === 'hi-IN'
-                    ? 'impulx.ai लाइव वॉइस मार्गदर्शन (बोलें):'
-                    : 'impulx.ai Live Voice Guidance (Just speak):'}
+                      ? 'impulx.ai लाइव वॉइस मार्गदर्शन (बोलें):'
+                      : 'impulx.ai Live Voice Guidance (Just speak):'}
                 </span>
               </div>
 
@@ -1637,16 +1635,16 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
                       {voiceLang === 'te-IN'
                         ? 'ఆర్డర్ అంగీకరించడానికి ఇలా చెప్పండి (తెలుగు, Tenglish లేదా English):'
                         : voiceLang === 'hi-IN'
-                        ? 'ऑर्डर स्वीकारने के लिए ऐसे बोलें (हिंदी, Hinglish या English):'
-                        : 'To accept, speak naturally in Telugu, Hindi, or English:'}
+                          ? 'ऑर्डर स्वीकारने के लिए ऐसे बोलें (हिंदी, Hinglish या English):'
+                          : 'To accept, speak naturally in Telugu, Hindi, or English:'}
                     </span>
                   </div>
                   <p className="text-emerald-950 font-bold text-sm bg-emerald-50/70 p-2 rounded-lg border border-emerald-200">
                     "{voiceLang === 'te-IN'
                       ? 'ఆర్డర్ ని యాక్సెప్ట్ చెయ్ (or: Yes accept, order ni accept chey)'
                       : voiceLang === 'hi-IN'
-                      ? 'ऑर्डर स्वीकार करो (or: Yes accept, सामान उपलब्ध है)'
-                      : 'Order ni accept chey / Yes accept / In stock'}"
+                        ? 'ऑर्डर स्वीकार करो (or: Yes accept, सामान उपलब्ध है)'
+                        : 'Order ni accept chey / Yes accept / In stock'}"
                   </p>
                 </div>
               )}
@@ -1659,16 +1657,16 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
                       {voiceLang === 'te-IN'
                         ? 'ఆర్డర్ యాక్సెప్ట్ అయ్యింది! ప్యాకింగ్ మొదలుపెట్టాక ఇలా చెప్పండి:'
                         : voiceLang === 'hi-IN'
-                        ? 'ऑर्डर स्वीकार हो गया! पैकिंग शुरू करने पर ऐसे बोलें:'
-                        : 'Order accepted! When you begin packing, say:'}
+                          ? 'ऑर्डर स्वीकार हो गया! पैकिंग शुरू करने पर ऐसे बोलें:'
+                          : 'Order accepted! When you begin packing, say:'}
                     </span>
                   </div>
                   <p className="text-emerald-950 font-bold text-sm bg-emerald-50/70 p-2 rounded-lg border border-emerald-200">
                     "{voiceLang === 'te-IN'
                       ? 'ప్యాకింగ్ చేస్తున్నాను (or: Packing the order, pack chestunna)'
                       : voiceLang === 'hi-IN'
-                      ? 'सामान पैक कर रहा हूँ (or: Packing the order)'
-                      : 'Packing the order / pack chestunna'}"
+                        ? 'सामान पैक कर रहा हूँ (or: Packing the order)'
+                        : 'Packing the order / pack chestunna'}"
                   </p>
                 </div>
               )}
@@ -1681,16 +1679,16 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
                       {voiceLang === 'te-IN'
                         ? 'ప్యాకింగ్ పూర్తయ్యాక ఇలా చెప్పండి:'
                         : voiceLang === 'hi-IN'
-                        ? 'पैकिंग पूरी होने पर ऐसे बोलें:'
-                        : 'When packed, say:'}
+                          ? 'पैकिंग पूरी होने पर ऐसे बोलें:'
+                          : 'When packed, say:'}
                     </span>
                   </div>
                   <p className="text-emerald-950 font-bold text-sm bg-emerald-50/70 p-2 rounded-lg border border-emerald-200">
                     "{voiceLang === 'te-IN'
                       ? 'ఆర్డర్ రెడీగా ఉంది (or: Order ready, ready undi, packed)'
                       : voiceLang === 'hi-IN'
-                      ? 'सामान पैक हो गया है (or: Order ready, ready hai)'
-                      : 'Order ready / Pack ayipoyindi / Ready for partner'}"
+                        ? 'सामान पैक हो गया है (or: Order ready, ready hai)'
+                        : 'Order ready / Pack ayipoyindi / Ready for partner'}"
                   </p>
                 </div>
               )}
@@ -1703,16 +1701,16 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
                       {voiceLang === 'te-IN'
                         ? 'డెలివరీ బాయ్ తీసుకెళ్లాక ఇలా చెప్పండి:'
                         : voiceLang === 'hi-IN'
-                        ? 'डिलीवरी पार्टनर को देने के बाद बोलें:'
-                        : 'When handed to delivery partner, say:'}
+                          ? 'डिलीवरी पार्टनर को देने के बाद बोलें:'
+                          : 'When handed to delivery partner, say:'}
                     </span>
                   </div>
                   <p className="text-emerald-950 font-bold text-sm bg-emerald-50/70 p-2 rounded-lg border border-emerald-200">
                     "{voiceLang === 'te-IN'
                       ? 'డెలివరీ బాయ్ వచ్చాడు, ఆర్డర్ పంపించేశాను (or: Delivery partner arrived, shipped)'
                       : voiceLang === 'hi-IN'
-                      ? 'डिलीवरी पार्टनर आ गया, सामान भेज दिया है (or: Delivery partner arrived, shipped)'
-                      : 'Delivery partner has arrived and I have sent the order, shipped'}"
+                        ? 'डिलीवरी पार्टनर आ गया, सामान भेज दिया है (or: Delivery partner arrived, shipped)'
+                        : 'Delivery partner has arrived and I have sent the order, shipped'}"
                   </p>
                 </div>
               )}
