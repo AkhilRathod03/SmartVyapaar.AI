@@ -18,22 +18,12 @@ import { storage } from '../../services/storageService';
 import { useLanguage } from '../../context/LanguageContext';
 
 export const LandingPage: React.FC = () => {
-  const [query, setQuery] = useState('');
   const [isVoiceOpen, setIsVoiceOpen] = useState(false);
   const navigate = useNavigate();
   const { t, language } = useLanguage();
 
   const locationState = storage.getLocation();
   const shops = storage.getShops().slice(0, 4);
-
-  const handleSearchSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (query.trim()) {
-      navigate(`/search?q=${encodeURIComponent(query.trim())}`);
-    } else {
-      navigate('/search');
-    }
-  };
 
   const handleQuickPrompt = (promptText: string) => {
     navigate(`/search?q=${encodeURIComponent(promptText)}`);
@@ -63,46 +53,44 @@ export const LandingPage: React.FC = () => {
             {t('heroSubtitle')}
           </p>
 
-          {/* Prominent Search Box with Voice Button */}
-          <div className="mt-8 max-w-2xl mx-auto">
-            <form
-              onSubmit={handleSearchSubmit}
-              className="relative flex items-center bg-white rounded-2xl p-2 sm:p-2.5 shadow-xl text-slate-900 border-2 border-emerald-500/40"
-            >
-              <div className="pl-3 pr-2 text-slate-400">
-                <Search className="w-5 h-5 text-emerald-600" />
-              </div>
-              <input
-                type="text"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder={t('searchPlaceholder')}
-                className="w-full text-sm sm:text-base bg-transparent border-none focus:outline-none placeholder-slate-400 text-slate-900 py-1.5"
-              />
+          {/* Round IMPULX Voice Search Button above Search Box */}
+          <div className="mt-8 flex flex-col items-center">
+            <div className="relative flex items-center justify-center">
+              {/* Outer pulse & soundwave rings matching portal emerald/teal theme */}
+              <span className="absolute w-36 h-36 sm:w-44 sm:h-44 rounded-full border border-emerald-400/20 animate-ping [animation-duration:2.8s] pointer-events-none" />
+              <span className="absolute w-32 h-32 sm:w-36 sm:h-36 rounded-full border border-emerald-400/35 pointer-events-none" />
+              <span className="hidden sm:block absolute -left-9 w-5 h-12 rounded-l-full border-l-2 border-emerald-400/50 pointer-events-none" />
+              <span className="hidden sm:block absolute -left-14 w-5 h-16 rounded-l-full border-l-2 border-emerald-400/25 pointer-events-none" />
+              <span className="hidden sm:block absolute -right-9 w-5 h-12 rounded-r-full border-r-2 border-emerald-400/50 pointer-events-none" />
+              <span className="hidden sm:block absolute -right-14 w-5 h-16 rounded-r-full border-r-2 border-emerald-400/25 pointer-events-none" />
 
-              {/* Voice Button */}
               <button
                 type="button"
                 onClick={() => setIsVoiceOpen(true)}
                 title={t('speakButton')}
-                className="p-2 sm:px-3.5 sm:py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 transition flex items-center gap-1.5 shrink-0 mr-1 font-bold text-xs sm:text-sm"
+                aria-label={t('speakButton')}
+                className="group relative w-28 h-28 sm:w-32 sm:h-32 rounded-full bg-gradient-to-b from-emerald-500 via-emerald-600 to-teal-700 hover:from-emerald-400 hover:via-emerald-500 hover:to-teal-600 text-white border-2 border-emerald-300/80 shadow-[0_0_35px_rgba(16,185,129,0.45)] hover:shadow-[0_0_50px_rgba(16,185,129,0.75)] flex flex-col items-center justify-center gap-1 transition-all duration-300 hover:scale-105 active:scale-95 focus:outline-none focus:ring-4 focus:ring-emerald-400/50"
               >
-                <Mic className="w-4 h-4 sm:w-4 sm:h-4 text-emerald-600" />
-                <span className="hidden sm:inline">{t('speakButton')}</span>
+                <span className="absolute inset-1.5 rounded-full border border-white/25 pointer-events-none" />
+                <Mic className="w-9 h-9 sm:w-10 sm:h-10 text-white drop-shadow-md group-hover:scale-110 transition-transform" />
+                <span className="text-[11px] sm:text-xs font-black tracking-[0.2em] uppercase text-white/95 drop-shadow">
+                  IMPULX
+                </span>
               </button>
+            </div>
 
-              {/* Search submit button */}
-              <button
-                type="submit"
-                className="p-2 sm:px-5 sm:py-2.5 rounded-xl bg-slate-900 hover:bg-emerald-700 text-white font-bold text-xs sm:text-sm transition flex items-center gap-1.5 shrink-0 shadow-md"
-              >
-                <span className="hidden sm:inline">{t('findButton')}</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
-            </form>
+            <p className="mt-4 text-xs sm:text-sm font-bold text-emerald-300 tracking-wide">
+              {language === 'te'
+                ? 'మాట్లాడి సరుకులు అడగడానికి IMPULX బటన్ నొక్కండి'
+                : language === 'hi'
+                ? 'बोलकर सामान पूछने के लिए IMPULX बटन दबाएं'
+                : 'Tap IMPULX to speak & ask for products'}
+            </p>
+          </div>
 
-            {/* Quick sample chips in local languages */}
-            <div className="mt-4 flex items-center justify-center flex-wrap gap-2 text-xs">
+          {/* Quick sample chips in local languages */}
+          <div className="mt-6 max-w-2xl mx-auto">
+            <div className="flex items-center justify-center flex-wrap gap-2 text-xs">
               <span className="text-slate-400 font-semibold">{t('popularQueries')}</span>
               <button
                 onClick={() => handleQuickPrompt('నాకు ఒక ఆయిల్ ప్యాకెట్, రెండు ట్యూబ్ లైట్లు, ఐదు సబ్బులు కావాలి')}
