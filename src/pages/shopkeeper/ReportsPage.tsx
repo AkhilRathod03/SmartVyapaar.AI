@@ -291,6 +291,80 @@ export const ReportsPage: React.FC = () => {
             return (
               <div
                 key={report.id}
+                className={`p-4 rounded-3xl border transition flex flex-col justify-between space-y-3 ${report.isPrimary
+                  ? 'bg-gradient-to-br from-slate-900 to-emerald-950 text-white border-emerald-500/40 shadow-md'
+                  : 'bg-white hover:bg-slate-50 border-slate-200 shadow-sm'
+                  }`}
+              >
+                <div>
+                  <div className="flex items-center justify-between mb-2">
+                    <div
+                      className={`w-9 h-9 rounded-2xl flex items-center justify-center font-bold ${report.isPrimary ? 'bg-emerald-500 text-slate-950' : report.color
+                        }`}
+                    >
+                      <Icon className="w-4 h-4" />
+                    </div>
+                  </div>
+
+                  <h3
+                    className={`font-black text-xs leading-snug ${report.isPrimary ? 'text-white' : 'text-slate-900'
+                      }`}
+                  >
+                    {report.title}
+                  </h3>
+                  <div
+                    className={`text-[11px] font-bold mt-0.5 ${report.isPrimary ? 'text-emerald-300' : 'text-emerald-700'
+                      }`}
+                  >
+                    {report.subtitle}
+                  </div>
+                  <p
+                    className={`text-[10px] mt-1 line-clamp-2 ${report.isPrimary ? 'text-slate-300' : 'text-slate-500'
+                      }`}
+                  >
+                    {report.desc}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={report.action}
+                  className={`w-full py-2 rounded-xl text-xs font-black transition flex items-center justify-center gap-1.5 shadow-sm ${report.isPrimary
+                    ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
+                    : 'bg-slate-900 hover:bg-slate-800 text-white'
+                    }`}
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Download PDF</span>
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* 8 STANDARD PRODUCTION PDF REPORTS SECTION */}
+      <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100">
+          <div>
+            <h2 className="text-base font-black text-slate-900">
+              8 Standard Production PDF Reports
+            </h2>
+            <p className="text-xs text-slate-500">
+              Generate officially audited PDF statements with 1-click download, formatted for print, tax filing, and digital record keeping.
+            </p>
+          </div>
+          <span className="text-[10px] font-black uppercase bg-emerald-100 text-emerald-800 px-3 py-1 rounded-full self-start">
+            8 Certified Reports
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+          {standardReports.map((report) => {
+            const Icon = report.icon;
+            return (
+              <div
+                key={report.id}
                 className={`p-4 rounded-3xl border transition flex flex-col justify-between space-y-3 ${
                   report.isPrimary
                     ? 'bg-gradient-to-br from-slate-900 to-emerald-950 text-white border-emerald-500/40 shadow-md'

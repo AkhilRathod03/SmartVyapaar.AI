@@ -24,7 +24,7 @@ const translations: Record<Language, Record<string, string>> = {
 
     // Hero & Search
     heroTitle: 'Find what you need from your local shops —',
-    heroTitleHighlight: 'just speak or type.',
+    heroTitleHighlight: 'just speak',
     heroSubtitle: 'Know which nearby shop has your items in stock at the best price. Search in Telugu, Hindi or English.',
     searchPlaceholder: 'Try: 1 oil packet, 2 soaps and 1 bulb...',
     speakButton: 'Speak',
@@ -176,7 +176,7 @@ const translations: Record<Language, Record<string, string>> = {
 
     // Hero & Search
     heroTitle: 'మీ దగ్గర్లోని దుకాణాల్లో సరుకులు —',
-    heroTitleHighlight: 'చెప్పండి లేదా రాయండి.',
+    heroTitleHighlight: 'చెప్పండి',
     heroSubtitle: 'ఏ షాపులో సరుకు ఉంది, ఎంత ధర ఉంది వెంటనే తెలుసుకోండి. తెలుగు, హిందీ లేదా ఇంగ్లీషులో సులభంగా వెతకండి.',
     searchPlaceholder: 'ఉదాహరణ: 1 నూనె ప్యాకెట్, 2 సబ్బులు, 1 బల్బు...',
     speakButton: 'చెప్పండి',
@@ -328,7 +328,7 @@ const translations: Record<Language, Record<string, string>> = {
 
     // Hero & Search
     heroTitle: 'अपनी पास की दुकानों से सामान पाएं —',
-    heroTitleHighlight: 'बस बोलें या लिखें।',
+    heroTitleHighlight: 'बस बोलें',
     heroSubtitle: 'जानें किस पास की दुकान में सामान उपलब्ध है और सही दाम क्या है। हिंदी, तेलुगु या अंग्रेजी में आसानी से खोजें।',
     searchPlaceholder: 'जैसे: 1 तेल पैकेट, 2 साबुन और 1 बल्ब...',
     speakButton: 'बोलें',

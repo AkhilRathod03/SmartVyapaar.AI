@@ -88,8 +88,8 @@ export const KhataManagement: React.FC = () => {
     activeTab === 'due'
       ? dueTransactions
       : activeTab === 'paid'
-      ? paidTransactions
-      : transactions;
+        ? paidTransactions
+        : transactions;
 
   const handleDownloadPDFStatement = () => {
     if (!selectedCustomer) return;
@@ -185,11 +185,10 @@ export const KhataManagement: React.FC = () => {
                 <button
                   key={c.id}
                   onClick={() => setSelectedCustomerId(c.id)}
-                  className={`w-full text-left p-3 rounded-2xl border transition flex items-center justify-between ${
-                    isSelected
-                      ? 'border-emerald-600 bg-emerald-50/60 shadow-sm'
-                      : 'border-slate-100 hover:border-slate-200 hover:bg-slate-50'
-                  }`}
+                  className={`w-full text-left p-3 rounded-2xl border transition flex items-center justify-between ${isSelected
+                    ? 'border-emerald-600 bg-emerald-50/60 shadow-sm'
+                    : 'border-slate-100 hover:border-slate-200 hover:bg-slate-50'
+                    }`}
                 >
                   <div className="overflow-hidden">
                     <div className="font-bold text-slate-900 text-xs truncate">{c.name}</div>
@@ -304,25 +303,22 @@ export const KhataManagement: React.FC = () => {
               <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl text-xs">
                 <button
                   onClick={() => setActiveTab('due')}
-                  className={`px-3 py-1 rounded-lg font-bold transition ${
-                    activeTab === 'due' ? 'bg-rose-600 text-white shadow-sm' : 'text-slate-600 hover:text-slate-900'
-                  }`}
+                  className={`px-3 py-1 rounded-lg font-bold transition ${activeTab === 'due' ? 'bg-rose-600 text-white shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                    }`}
                 >
                   DUE TRANSACTIONS ({dueTransactions.length})
                 </button>
                 <button
                   onClick={() => setActiveTab('paid')}
-                  className={`px-3 py-1 rounded-lg font-bold transition ${
-                    activeTab === 'paid' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-600 hover:text-slate-900'
-                  }`}
+                  className={`px-3 py-1 rounded-lg font-bold transition ${activeTab === 'paid' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                    }`}
                 >
                   PAID TRANSACTIONS ({paidTransactions.length})
                 </button>
                 <button
                   onClick={() => setActiveTab('all')}
-                  className={`px-3 py-1 rounded-lg font-bold transition ${
-                    activeTab === 'all' ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-600 hover:text-slate-900'
-                  }`}
+                  className={`px-3 py-1 rounded-lg font-bold transition ${activeTab === 'all' ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                    }`}
                 >
                   ALL ({transactions.length})
                 </button>
@@ -534,18 +530,16 @@ export const KhataManagement: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setPaymentMethod('upi')}
-                    className={`p-2 rounded-xl border font-bold text-xs ${
-                      paymentMethod === 'upi' ? 'border-emerald-500 bg-emerald-50 text-emerald-950' : 'border-slate-200'
-                    }`}
+                    className={`p-2 rounded-xl border font-bold text-xs ${paymentMethod === 'upi' ? 'border-emerald-500 bg-emerald-50 text-emerald-950' : 'border-slate-200'
+                      }`}
                   >
                     UPI / QR Received
                   </button>
                   <button
                     type="button"
                     onClick={() => setPaymentMethod('cash')}
-                    className={`p-2 rounded-xl border font-bold text-xs ${
-                      paymentMethod === 'cash' ? 'border-emerald-500 bg-emerald-50 text-emerald-950' : 'border-slate-200'
-                    }`}
+                    className={`p-2 rounded-xl border font-bold text-xs ${paymentMethod === 'cash' ? 'border-emerald-500 bg-emerald-50 text-emerald-950' : 'border-slate-200'
+                      }`}
                   >
                     Cash Collected
                   </button>
