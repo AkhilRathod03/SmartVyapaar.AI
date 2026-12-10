@@ -117,8 +117,72 @@ export interface OrderDeliveryAssignment {
 
 export interface OrderVoiceLog {
   timestamp: string;
-  speaker: 'ai' | 'shopkeeper' | 'customer';
+  speaker: 'ai' | 'shopkeeper' | 'customer' | 'bystander';
   text: string;
+  speakerConfidence?: number;
+  verifiedSpeaker?: boolean;
+}
+
+export interface ShopkeeperVoiceProfile {
+  shopId: string;
+  shopkeeperName: string;
+  enrolledAt: string;
+  sampleCount: number;
+  pitchHz: number;
+  pitchToleranceHz: number;
+  spectralCentroidHz: number;
+  bandProfile: number[]; // 6 normalized vocal formant energy bands (85Hz - 4000Hz)
+  speechRms: number;
+  ambientNoiseFloor: number;
+  strictMode: boolean; // When true, non-shopkeeper voices cannot execute order actions without PIN
+  securityPin: string; // Secondary verification PIN for sensitive or low-confidence actions
+  voicePassphrase?: string;
+  enrollmentPhrases: string[];
+  isHardwareSampled: boolean;
+}
+
+export interface SpeakerVerificationResult {
+  isEnrolled: boolean;
+  speakerCategory: 'shopkeeper' | 'uncertain' | 'bystander_or_customer';
+  confidenceScore: number; // 0 - 100
+  pitchMatchScore: number; // 0 - 100
+  timbreMatchScore: number; // 0 - 100
+  snrDb: number;
+  noiseCondition: 'clean' | 'busy_shop' | 'crowded_overlapping';
+  overlappingSpeechDetected: boolean;
+  framesAnalyzed: number;
+  reason: string;
+}
+
+export type CustomerNotificationType =
+  | 'order_accepted'
+  | 'preparing'
+  | 'ready'
+  | 'out_for_delivery'
+  | 'completed'
+  | 'rejected'
+  | 'general';
+
+export interface CustomerNotification {
+  id: string;
+  orderId: string;
+  orderNumber: string;
+  shopId: string;
+  shopName: string;
+  customerName: string;
+  customerPhone: string;
+  type: CustomerNotificationType;
+  title: string;
+  messageEn: string;
+  messageTe: string;
+  messageHi: string;
+  voiceTextEn: string;
+  voiceTextTe: string;
+  voiceTextHi: string;
+  timestamp: string;
+  isRead: boolean;
+  verifiedByVoice: boolean;
+  speakerConfidence?: number;
 }
 
 export interface Order {

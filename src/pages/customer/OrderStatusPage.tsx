@@ -14,8 +14,7 @@ import {
   Mic,
   Volume2,
   VolumeX,
-  Radio,
-  Sparkles,
+  ShieldCheck,
 } from 'lucide-react';
 import { storage } from '../../services/storageService';
 import { Order, OrderStatus } from '../../types';
@@ -24,6 +23,7 @@ import { useLanguage } from '../../context/LanguageContext';
 export const OrderStatusPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const [order, setOrder] = useState<Order | undefined>(() => storage.getOrderById(id || ''));
+  const [isSpeakingStatus, setIsSpeakingStatus] = useState(false);
   const { t, language } = useLanguage();
 
   useEffect(() => {
@@ -56,7 +56,6 @@ export const OrderStatusPage: React.FC = () => {
   }
 
   const shop = storage.getShopById(order.shopId);
-  const [isSpeakingStatus, setIsSpeakingStatus] = useState(false);
 
   const statusSteps: { key: OrderStatus; label: string; desc: string }[] = [
     {
@@ -312,6 +311,38 @@ export const OrderStatusPage: React.FC = () => {
             </div>
           </div>
         </div>
+
+        {/* Verified Shopkeeper Voice & Notification Updates */}
+        {order.voiceLog && order.voiceLog.length > 0 && (
+          <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm space-y-3">
+            <h3 className="font-bold text-slate-900 text-sm flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-emerald-600" />
+              <span>Verified Shopkeeper Voice Updates</span>
+            </h3>
+            <div className="space-y-2">
+              {order.voiceLog.map((v, idx) => (
+                <div
+                  key={idx}
+                  className="p-3 rounded-2xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-3 text-xs"
+                >
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-bold text-slate-900 capitalize">{v.speaker}</span>
+                      {v.verifiedSpeaker && (
+                        <span className="text-[10px] font-bold bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full">
+                          ✓ Speaker Verified
+                          {typeof v.speakerConfidence === 'number' ? ` (${v.speakerConfidence}%)` : ''}
+                        </span>
+                      )}
+                      <span className="text-[10px] text-slate-400">{v.timestamp}</span>
+                    </div>
+                    <p className="text-slate-700 mt-0.5 font-medium">"{v.text}"</p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Order Items & Store Contact Summary */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">

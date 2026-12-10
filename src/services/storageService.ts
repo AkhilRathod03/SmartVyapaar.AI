@@ -8,6 +8,8 @@ import {
   KhataTransaction,
   OrderStatus,
   DeliveryPartner,
+  CustomerNotification,
+  CustomerNotificationType,
 } from '../types';
 import {
   INITIAL_SHOPS,
@@ -31,6 +33,7 @@ const STORAGE_KEYS = {
   KHATA: 'vyaparai_khata_v1',
   CURRENT_LOCATION: 'vyaparai_location_v1',
   DELIVERY_PARTNERS: 'vyaparai_delivery_partners_v1',
+  CUSTOMER_NOTIFICATIONS: 'vyaparai_customer_notifications_v1',
 };
 
 class StorageService {
@@ -40,7 +43,7 @@ class StorageService {
     this.init();
     if (typeof window !== 'undefined') {
       window.addEventListener('storage', (event) => {
-        if (!event.key || event.key.startsWith('vyaparai_')) {
+        if (!event.key || event.key.startsWith('vyaparai_') || event.key.startsWith('impulx_')) {
           this.notify();
         }
       });
@@ -339,19 +342,33 @@ class StorageService {
     return newOrder;
   }
 
-  public acceptOrder(orderId: string): Order | undefined {
+  public acceptOrder(
+    orderId: string,
+    voiceMeta?: { verifiedByVoice?: boolean; speakerConfidence?: number; spokenText?: string }
+  ): Order | undefined {
     let updated: Order | undefined;
     const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const all = this.getOrders().map((order) => {
       if (order.id === orderId || order.orderNumber === orderId) {
         const history = order.statusHistory ? [...order.statusHistory] : [];
         history.push({ status: 'shop_accepted', timestamp: nowTime, note: 'Order accepted by shopkeeper' });
+        const voiceLog = order.voiceLog ? [...order.voiceLog] : [];
+        if (voiceMeta?.spokenText) {
+          voiceLog.push({
+            timestamp: nowTime,
+            speaker: 'shopkeeper',
+            text: voiceMeta.spokenText,
+            speakerConfidence: voiceMeta.speakerConfidence,
+            verifiedSpeaker: voiceMeta.verifiedByVoice,
+          });
+        }
         updated = {
           ...order,
           status: 'shop_accepted',
           acceptedAt: nowTime,
           estimatedTime: 'Order Confirmed: Items available',
           statusHistory: history,
+          voiceLog,
           lastUpdatedStatus: nowTime,
         };
         return updated;
@@ -359,11 +376,18 @@ class StorageService {
       return order;
     });
     localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(all));
+    if (updated) {
+      this.emitCustomerNotificationForOrder(updated, 'shop_accepted', voiceMeta);
+    }
     this.notify();
     return updated;
   }
 
-  public startPackingOrder(orderId: string, durationMinutes: number = 5): Order | undefined {
+  public startPackingOrder(
+    orderId: string,
+    durationMinutes: number = 5,
+    voiceMeta?: { verifiedByVoice?: boolean; speakerConfidence?: number; spokenText?: string }
+  ): Order | undefined {
     let updated: Order | undefined;
     const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const deadline = Date.now() + durationMinutes * 60 * 1000;
@@ -371,6 +395,16 @@ class StorageService {
       if (order.id === orderId || order.orderNumber === orderId) {
         const history = order.statusHistory ? [...order.statusHistory] : [];
         history.push({ status: 'preparing', timestamp: nowTime, note: `Packing started (${durationMinutes} mins timer)` });
+        const voiceLog = order.voiceLog ? [...order.voiceLog] : [];
+        if (voiceMeta?.spokenText) {
+          voiceLog.push({
+            timestamp: nowTime,
+            speaker: 'shopkeeper',
+            text: voiceMeta.spokenText,
+            speakerConfidence: voiceMeta.speakerConfidence,
+            verifiedSpeaker: voiceMeta.verifiedByVoice,
+          });
+        }
         updated = {
           ...order,
           status: 'preparing',
@@ -380,6 +414,7 @@ class StorageService {
           packingStartedAt: nowTime,
           estimatedTime: `Packing in progress (${durationMinutes} mins)`,
           statusHistory: history,
+          voiceLog,
           lastUpdatedStatus: nowTime,
         };
         return updated;
@@ -387,17 +422,36 @@ class StorageService {
       return order;
     });
     localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(all));
+    if (updated) {
+      this.emitCustomerNotificationForOrder(updated, 'preparing', {
+        ...voiceMeta,
+        customMins: durationMinutes,
+      });
+    }
     this.notify();
     return updated;
   }
 
-  public markOrderReady(orderId: string): Order | undefined {
+  public markOrderReady(
+    orderId: string,
+    voiceMeta?: { verifiedByVoice?: boolean; speakerConfidence?: number; spokenText?: string }
+  ): Order | undefined {
     let updated: Order | undefined;
     const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const all = this.getOrders().map((order) => {
       if (order.id === orderId || order.orderNumber === orderId) {
         const history = order.statusHistory ? [...order.statusHistory] : [];
         history.push({ status: 'ready', timestamp: nowTime, note: 'Order packed and ready for delivery partner' });
+        const voiceLog = order.voiceLog ? [...order.voiceLog] : [];
+        if (voiceMeta?.spokenText) {
+          voiceLog.push({
+            timestamp: nowTime,
+            speaker: 'shopkeeper',
+            text: voiceMeta.spokenText,
+            speakerConfidence: voiceMeta.speakerConfidence,
+            verifiedSpeaker: voiceMeta.verifiedByVoice,
+          });
+        }
         updated = {
           ...order,
           status: 'ready',
@@ -405,6 +459,7 @@ class StorageService {
           waitingPartnerStartTime: Date.now(),
           estimatedTime: 'Packed & ready. Waiting for delivery partner',
           statusHistory: history,
+          voiceLog,
           lastUpdatedStatus: nowTime,
         };
         return updated;
@@ -412,6 +467,9 @@ class StorageService {
       return order;
     });
     localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(all));
+    if (updated) {
+      this.emitCustomerNotificationForOrder(updated, 'ready', voiceMeta);
+    }
     this.notify();
     return updated;
   }
@@ -481,13 +539,127 @@ class StorageService {
     return updated;
   }
 
-  public handOverOrder(orderId: string): Order | undefined {
+  public getCustomerNotifications(): CustomerNotification[] {
+    try {
+      const data = localStorage.getItem(STORAGE_KEYS.CUSTOMER_NOTIFICATIONS);
+      return data ? JSON.parse(data) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  public markCustomerNotificationRead(id: string) {
+    const all = this.getCustomerNotifications().map((n) =>
+      n.id === id ? { ...n, isRead: true } : n
+    );
+    localStorage.setItem(STORAGE_KEYS.CUSTOMER_NOTIFICATIONS, JSON.stringify(all));
+    this.notify();
+  }
+
+  public markAllCustomerNotificationsRead() {
+    const all = this.getCustomerNotifications().map((n) => ({ ...n, isRead: true }));
+    localStorage.setItem(STORAGE_KEYS.CUSTOMER_NOTIFICATIONS, JSON.stringify(all));
+    this.notify();
+  }
+
+  private emitCustomerNotificationForOrder(
+    order: Order,
+    status: OrderStatus,
+    voiceMeta?: { verifiedByVoice?: boolean; speakerConfidence?: number; customMins?: number }
+  ) {
+    let type: CustomerNotificationType = 'general';
+    let title = `Order #${order.orderNumber} Update`;
+    let messageEn = `Your order #${order.orderNumber} from ${order.shopName} has been updated.`;
+    let messageTe = `${order.shopName} నుండి మీ ఆర్డర్ #${order.orderNumber} అప్‌డేట్ అయ్యింది.`;
+    let messageHi = `${order.shopName} से आपका ऑर्डर #${order.orderNumber} अपडेट हुआ है।`;
+
+    const mins = voiceMeta?.customMins || order.prepDurationMinutes || 5;
+
+    if (status === 'shop_accepted') {
+      type = 'order_accepted';
+      title = `Order #${order.orderNumber} Accepted`;
+      messageEn = `Your order #${order.orderNumber} has been accepted by ${order.shopName}. All items are in stock.`;
+      messageTe = `మీ ఆర్డర్ #${order.orderNumber} ని ${order.shopName} అంగీకరించారు. సరుకులు అన్నీ సిద్ధంగా ఉన్నాయి.`;
+      messageHi = `आपका ऑर्डर #${order.orderNumber} ${order.shopName} ने स्वीकार कर लिया है। सभी सामान उपलब्ध हैं।`;
+    } else if (status === 'preparing') {
+      type = 'preparing';
+      title = `Packing Started (#${order.orderNumber})`;
+      messageEn = `${order.shopName} started preparing your order #${order.orderNumber}. Ready in ~${mins} mins.`;
+      messageTe = `${order.shopName} మీ ఆర్డర్ #${order.orderNumber} ప్యాకింగ్ మొదలుపెట్టారు. సుమారు ${mins} నిమిషాల్లో సిద్ధమవుతుంది.`;
+      messageHi = `${order.shopName} ने आपका ऑर्डर #${order.orderNumber} पैक करना शुरू कर दिया है। लगभग ${mins} मिनट में तैयार होगा।`;
+    } else if (status === 'ready') {
+      type = 'ready';
+      title = `Ready for Handover (#${order.orderNumber})`;
+      messageEn = `Your order #${order.orderNumber} is packed and ready for handover/pickup at ${order.shopName}.`;
+      messageTe = `మీ ఆర్డర్ #${order.orderNumber} ప్యాక్ అయ్యి హ్యాండోవర్ / డెలివరీ కోసం సిద్ధంగా ఉంది.`;
+      messageHi = `आपका ऑर्डर #${order.orderNumber} पैक हो गया है और हैंडओवर के लिए तैयार है।`;
+    } else if (status === 'out_for_delivery') {
+      type = 'out_for_delivery';
+      title = `Out for Delivery (#${order.orderNumber})`;
+      messageEn = `Order #${order.orderNumber} has been handed over to delivery partner and is on the way!`;
+      messageTe = `మీ ఆర్డర్ #${order.orderNumber} డెలివరీ పార్టనర్‌కు ఇవ్వబడింది, త్వరలోనే చేరుతుంది!`;
+      messageHi = `आपका ऑर्डर #${order.orderNumber} डिलीवरी पार्टनर को दे दिया गया है और रास्ते में है!`;
+    } else if (status === 'completed') {
+      type = 'completed';
+      title = `Order Delivered (#${order.orderNumber})`;
+      messageEn = `Order #${order.orderNumber} is completed. Thank you for shopping with ${order.shopName}!`;
+      messageTe = `మీ ఆర్డర్ #${order.orderNumber} పూర్తయింది. ${order.shopName} లో కొనుగోలు చేసినందుకు ధన్యవాదాలు!`;
+      messageHi = `आपका ऑर्डर #${order.orderNumber} पूरा हो गया है। ${order.shopName} से खरीदारी के लिए धन्यवाद!`;
+    } else if (status === 'rejected') {
+      type = 'rejected';
+      title = `Order Cancelled (#${order.orderNumber})`;
+      messageEn = `Order #${order.orderNumber} was cancelled by ${order.shopName}.`;
+      messageTe = `${order.shopName} ద్వారా ఆర్డర్ #${order.orderNumber} రద్దు చేయబడింది.`;
+      messageHi = `${order.shopName} द्वारा ऑर्डर #${order.orderNumber} रद्द कर दिया गया है।`;
+    }
+
+    const notif: CustomerNotification = {
+      id: `notif-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+      shopId: order.shopId,
+      shopName: order.shopName,
+      customerName: order.customerName,
+      customerPhone: order.customerPhone,
+      type,
+      title,
+      messageEn,
+      messageTe,
+      messageHi,
+      voiceTextEn: messageEn,
+      voiceTextTe: messageTe,
+      voiceTextHi: messageHi,
+      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      isRead: false,
+      verifiedByVoice: Boolean(voiceMeta?.verifiedByVoice),
+      speakerConfidence: voiceMeta?.speakerConfidence,
+    };
+
+    const existing = this.getCustomerNotifications();
+    const nextList = [notif, ...existing].slice(0, 35);
+    localStorage.setItem(STORAGE_KEYS.CUSTOMER_NOTIFICATIONS, JSON.stringify(nextList));
+  }
+
+  public handOverOrder(
+    orderId: string,
+    voiceMeta?: { verifiedByVoice?: boolean; speakerConfidence?: number; spokenText?: string }
+  ): Order | undefined {
     let updated: Order | undefined;
     const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const all = this.getOrders().map((order) => {
       if (order.id === orderId || order.orderNumber === orderId) {
         const history = order.statusHistory ? [...order.statusHistory] : [];
         history.push({ status: 'out_for_delivery', timestamp: nowTime, note: 'Order handed over to delivery partner' });
+        const voiceLog = order.voiceLog ? [...order.voiceLog] : [];
+        if (voiceMeta?.spokenText) {
+          voiceLog.push({
+            timestamp: nowTime,
+            speaker: 'shopkeeper',
+            text: voiceMeta.spokenText,
+            speakerConfidence: voiceMeta.speakerConfidence,
+            verifiedSpeaker: voiceMeta.verifiedByVoice,
+          });
+        }
         const partner = order.deliveryPartner
           ? { ...order.deliveryPartner, status: 'out_for_delivery' as const, pickedUpAt: nowTime }
           : undefined;
@@ -497,6 +669,7 @@ class StorageService {
           deliveryPartner: partner,
           estimatedTime: 'Out for delivery! On the way 🛵',
           statusHistory: history,
+          voiceLog,
           lastUpdatedStatus: nowTime,
         };
         return updated;
@@ -504,6 +677,9 @@ class StorageService {
       return order;
     });
     localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(all));
+    if (updated) {
+      this.emitCustomerNotificationForOrder(updated, 'out_for_delivery', voiceMeta);
+    }
     this.notify();
     return updated;
   }
@@ -511,7 +687,8 @@ class StorageService {
   public completeOrder(
     orderId: string,
     paymentMethod: 'cash' | 'upi' | 'qr' = 'cash',
-    qrDataUrl?: string
+    qrDataUrl?: string,
+    voiceMeta?: { verifiedByVoice?: boolean; speakerConfidence?: number; spokenText?: string }
   ): Order | undefined {
     let updated: Order | undefined;
     const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -519,6 +696,16 @@ class StorageService {
       if (order.id === orderId || order.orderNumber === orderId) {
         const history = order.statusHistory ? [...order.statusHistory] : [];
         history.push({ status: 'completed', timestamp: nowTime, note: 'Order delivered and payment verified' });
+        const voiceLog = order.voiceLog ? [...order.voiceLog] : [];
+        if (voiceMeta?.spokenText) {
+          voiceLog.push({
+            timestamp: nowTime,
+            speaker: 'shopkeeper',
+            text: voiceMeta.spokenText,
+            speakerConfidence: voiceMeta.speakerConfidence,
+            verifiedSpeaker: voiceMeta.verifiedByVoice,
+          });
+        }
 
         if (order.deliveryPartner?.partnerId) {
           this.updatePartnerStatus(order.deliveryPartner.partnerId, 'available');
@@ -537,6 +724,7 @@ class StorageService {
           qrReference: order.qrReference || `IMPULX-${order.orderNumber}-VERIFIED`,
           qrCodeDataUrl: qrDataUrl || order.qrCodeDataUrl,
           statusHistory: history,
+          voiceLog,
           lastUpdatedStatus: nowTime,
         };
         return updated;
@@ -556,25 +744,41 @@ class StorageService {
         amount: updated.total,
         itemsSummary: updated.items.map((i) => `${i.quantity}x ${i.productName}`).join(', '),
       });
+      this.emitCustomerNotificationForOrder(updated, 'completed', voiceMeta);
     }
 
     this.notify();
     return updated;
   }
 
-  public rejectOrder(orderId: string, reason?: string): Order | undefined {
+  public rejectOrder(
+    orderId: string,
+    reason?: string,
+    voiceMeta?: { verifiedByVoice?: boolean; speakerConfidence?: number; spokenText?: string }
+  ): Order | undefined {
     let updated: Order | undefined;
     const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const all = this.getOrders().map((order) => {
       if (order.id === orderId || order.orderNumber === orderId) {
         const history = order.statusHistory ? [...order.statusHistory] : [];
         history.push({ status: 'rejected', timestamp: nowTime, note: reason || 'Order rejected by shopkeeper' });
+        const voiceLog = order.voiceLog ? [...order.voiceLog] : [];
+        if (voiceMeta?.spokenText) {
+          voiceLog.push({
+            timestamp: nowTime,
+            speaker: 'shopkeeper',
+            text: voiceMeta.spokenText,
+            speakerConfidence: voiceMeta.speakerConfidence,
+            verifiedSpeaker: voiceMeta.verifiedByVoice,
+          });
+        }
         updated = {
           ...order,
           status: 'rejected',
           statusNotes: reason || 'Item out of stock / Store busy',
           estimatedTime: 'Cancelled by store',
           statusHistory: history,
+          voiceLog,
           lastUpdatedStatus: nowTime,
         };
         // Restore stock
@@ -591,6 +795,9 @@ class StorageService {
       return order;
     });
     localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(all));
+    if (updated) {
+      this.emitCustomerNotificationForOrder(updated, 'rejected', voiceMeta);
+    }
     this.notify();
     return updated;
   }
@@ -600,8 +807,14 @@ class StorageService {
     status: OrderStatus,
     customEstimatedTime?: string,
     statusNotes?: string,
-    voiceLogEntry?: { speaker: 'ai' | 'shopkeeper' | 'customer'; text: string }
+    voiceLogEntry?: {
+      speaker: 'ai' | 'shopkeeper' | 'customer' | 'bystander';
+      text: string;
+      speakerConfidence?: number;
+      verifiedSpeaker?: boolean;
+    }
   ) {
+    let updatedOrder: Order | undefined;
     const all = this.getOrders().map((order) => {
       if (order.id === orderId || order.orderNumber === orderId) {
         let estimatedTime = customEstimatedTime || order.estimatedTime;
@@ -620,10 +833,12 @@ class StorageService {
             timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
             speaker: voiceLogEntry.speaker,
             text: voiceLogEntry.text,
+            speakerConfidence: voiceLogEntry.speakerConfidence,
+            verifiedSpeaker: voiceLogEntry.verifiedSpeaker,
           });
         }
 
-        return {
+        updatedOrder = {
           ...order,
           status,
           estimatedTime,
@@ -631,10 +846,17 @@ class StorageService {
           lastUpdatedStatus: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
           voiceLog,
         };
+        return updatedOrder;
       }
       return order;
     });
     localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(all));
+    if (updatedOrder) {
+      this.emitCustomerNotificationForOrder(updatedOrder, status, {
+        verifiedByVoice: voiceLogEntry?.verifiedSpeaker,
+        speakerConfidence: voiceLogEntry?.speakerConfidence,
+      });
+    }
     this.notify();
   }
 
