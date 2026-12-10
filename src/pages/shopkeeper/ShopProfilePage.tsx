@@ -14,10 +14,13 @@ import {
   Share2,
   Copy,
   ExternalLink,
+  AudioWaveform,
 } from 'lucide-react';
 import { storage } from '../../services/storageService';
 import { qrService } from '../../services/qrService';
-import { Shop } from '../../types';
+import { voiceBiometrics } from '../../services/voiceBiometricsService';
+import { Shop, ShopkeeperVoiceProfile } from '../../types';
+import { VoiceEnrollmentModal } from '../../components/shopkeeper/VoiceEnrollmentModal';
 
 export const ShopProfilePage: React.FC = () => {
   const [shop, setShop] = useState<Shop>(
@@ -26,6 +29,10 @@ export const ShopProfilePage: React.FC = () => {
   const [isSaved, setIsSaved] = useState(false);
   const [shopQRDataUrl, setShopQRDataUrl] = useState<string>('');
   const [copiedLink, setCopiedLink] = useState(false);
+  const [isVoiceModalOpen, setIsVoiceModalOpen] = useState(false);
+  const [voiceProfile, setVoiceProfile] = useState<ShopkeeperVoiceProfile | null>(() =>
+    voiceBiometrics.getProfile(shop.id)
+  );
 
   useEffect(() => {
     qrService.generateShopQR(shop.id, shop.name).then((res) => {
@@ -195,6 +202,40 @@ export const ShopProfilePage: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* REGISTERED SHOPKEEPER VOICE IDENTIFICATION CARD */}
+      <div className="bg-gradient-to-r from-slate-900 via-slate-800 to-emerald-950 text-white rounded-3xl border border-emerald-500/30 shadow-sm p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-start gap-3.5">
+          <div className="w-12 h-12 rounded-2xl bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center shrink-0 text-emerald-400">
+            {voiceProfile ? <ShieldCheck className="w-6 h-6" /> : <AudioWaveform className="w-6 h-6" />}
+          </div>
+          <div>
+            <h3 className="font-black text-base text-white">
+              Registered Shopkeeper Voice Identification
+            </h3>
+            <p className="text-xs text-slate-300 mt-0.5 leading-relaxed">
+              {voiceProfile
+                ? `Enrolled for ${voiceProfile.shopkeeperName} (${voiceProfile.pitchHz} Hz ±${voiceProfile.pitchToleranceHz} Hz). Crowded-shop customer voices are filtered automatically.`
+                : 'Enroll your voice so IMPULX AI distinguishes your commands from nearby customers and background chatter.'}
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => setIsVoiceModalOpen(true)}
+          className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs transition shrink-0 shadow-md"
+        >
+          {voiceProfile ? 'Manage Voiceprint & PIN' : 'Enroll Shopkeeper Voice'}
+        </button>
+      </div>
+
+      <VoiceEnrollmentModal
+        isOpen={isVoiceModalOpen}
+        onClose={() => setIsVoiceModalOpen(false)}
+        shopId={shop.id}
+        shopkeeperName={ownerName}
+        onProfileUpdated={(updated) => setVoiceProfile(updated)}
+      />
 
       <form onSubmit={handleSave} className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-5 text-xs">
         <h3 className="font-bold text-slate-900 text-sm pb-2 border-b border-slate-100">

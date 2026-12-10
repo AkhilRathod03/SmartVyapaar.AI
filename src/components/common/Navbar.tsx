@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   Store,
@@ -13,8 +13,13 @@ import {
   Globe,
   Mic,
   BookOpen,
+  Bell,
+  Volume2,
+  VolumeX,
+  ShieldCheck,
 } from 'lucide-react';
 import { storage } from '../../services/storageService';
+import { CustomerNotification } from '../../types';
 import { LocationModal } from './LocationModal';
 import { useLanguage, Language } from '../../context/LanguageContext';
 
@@ -23,24 +28,63 @@ export const Navbar: React.FC = () => {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [ordersCount, setOrdersCount] = useState(0);
   const [locationState, setLocationState] = useState(storage.getLocation());
+  const [notifications, setNotifications] = useState<CustomerNotification[]>(() =>
+    storage.getCustomerNotifications()
+  );
+  const [isNotifOpen, setIsNotifOpen] = useState(false);
+  const [autoVoiceAlerts, setAutoVoiceAlerts] = useState(true);
+  const spokenNotifIdsRef = useRef<Set<string>>(new Set());
 
   const { language, setLanguage, t } = useLanguage();
   const location = useLocation();
   const navigate = useNavigate();
   const isShopkeeperRoute = location.pathname.startsWith('/shopkeeper');
 
+  const speakNotification = (notif: CustomerNotification) => {
+    if (!('speechSynthesis' in window)) return;
+    try {
+      const text =
+        language === 'te'
+          ? notif.voiceTextTe
+          : language === 'hi'
+          ? notif.voiceTextHi
+          : notif.voiceTextEn;
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.lang = language === 'te' ? 'te-IN' : language === 'hi' ? 'hi-IN' : 'en-IN';
+      utterance.rate = 0.96;
+      window.speechSynthesis.cancel();
+      window.speechSynthesis.speak(utterance);
+    } catch {}
+  };
+
   useEffect(() => {
+    // Seed known notifications on initial mount so old ones aren't auto-spoken on reload
+    storage.getCustomerNotifications().forEach((n) => spokenNotifIdsRef.current.add(n.id));
+
     const updateStats = () => {
       const orders = storage.getOrders();
       const active = orders.filter((o) => o.status !== 'completed' && o.status !== 'rejected');
       setOrdersCount(active.length);
       setLocationState(storage.getLocation());
+
+      const latestNotifs = storage.getCustomerNotifications();
+      setNotifications(latestNotifs);
+
+      if (autoVoiceAlerts && latestNotifs.length > 0 && !location.pathname.startsWith('/shopkeeper')) {
+        const newestUnread = latestNotifs.find((n) => !n.isRead && !spokenNotifIdsRef.current.has(n.id));
+        if (newestUnread) {
+          spokenNotifIdsRef.current.add(newestUnread.id);
+          speakNotification(newestUnread);
+        }
+      }
     };
 
     updateStats();
     const unsubscribe = storage.subscribe(updateStats);
     return () => unsubscribe();
-  }, []);
+  }, [autoVoiceAlerts, language, location.pathname]);
+
+  const unreadNotifCount = notifications.filter((n) => !n.isRead).length;
 
   const handleResetData = () => {
     if (window.confirm('Reset all demo data (inventory, orders, khata) to default?')) {
@@ -174,6 +218,137 @@ export const Navbar: React.FC = () => {
 
             {/* Right: Switcher (Customer vs Shopkeeper) & Actions */}
             <div className="flex items-center gap-2 sm:gap-3">
+              {/* Customer Voice & Text Notifications Bell */}
+              {!isShopkeeperRoute && (
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setIsNotifOpen(!isNotifOpen)}
+                    className="relative p-2 rounded-xl bg-slate-100 hover:bg-emerald-50 text-slate-700 hover:text-emerald-700 transition border border-slate-200"
+                    title="Order Voice & Text Notifications"
+                    aria-label="Order Notifications"
+                  >
+                    <Bell className="w-4 h-4 sm:w-5 sm:h-5" />
+                    {unreadNotifCount > 0 && (
+                      <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-rose-600 text-white text-[10px] font-black flex items-center justify-center animate-pulse">
+                        {unreadNotifCount}
+                      </span>
+                    )}
+                  </button>
+
+                  {isNotifOpen && (
+                    <div className="absolute right-0 mt-2 w-80 sm:w-96 bg-white rounded-2xl shadow-2xl border border-slate-200 z-50 overflow-hidden animate-fadeIn">
+                      <div className="p-3.5 bg-slate-900 text-white flex items-center justify-between gap-2">
+                        <div>
+                          <span className="text-xs font-black block">
+                            {language === 'te'
+                              ? 'ఆర్డర్ వాయిస్ & టెక్స్ట్ అప్‌డేట్స్'
+                              : language === 'hi'
+                              ? 'ऑर्डर वॉइस और टेक्स्ट सूचनाएं'
+                              : 'Order Notifications (Voice + Text)'}
+                          </span>
+                          <span className="text-[10px] text-emerald-300">
+                            {unreadNotifCount} unread updates
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setAutoVoiceAlerts(!autoVoiceAlerts)}
+                            className={`px-2 py-1 rounded-lg text-[10px] font-bold flex items-center gap-1 border transition ${
+                              autoVoiceAlerts
+                                ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
+                                : 'bg-slate-800 border-slate-700 text-slate-400'
+                            }`}
+                            title="Toggle automatic spoken notifications"
+                          >
+                            {autoVoiceAlerts ? (
+                              <Volume2 className="w-3 h-3" />
+                            ) : (
+                              <VolumeX className="w-3 h-3" />
+                            )}
+                            <span>{autoVoiceAlerts ? 'Auto Voice ON' : 'Muted'}</span>
+                          </button>
+                          {notifications.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => storage.markAllCustomerNotificationsRead()}
+                              className="text-[10px] text-slate-300 hover:text-white underline font-semibold"
+                            >
+                              Mark read
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="max-h-72 overflow-y-auto divide-y divide-slate-100">
+                        {notifications.length === 0 ? (
+                          <div className="p-5 text-center text-xs text-slate-500">
+                            No notifications yet. Order updates from the store will appear here in text and voice.
+                          </div>
+                        ) : (
+                          notifications.slice(0, 10).map((n) => {
+                            const localizedText =
+                              language === 'te'
+                                ? n.messageTe
+                                : language === 'hi'
+                                ? n.messageHi
+                                : n.messageEn;
+                            return (
+                              <div
+                                key={n.id}
+                                className={`p-3 transition hover:bg-slate-50 ${
+                                  !n.isRead ? 'bg-emerald-50/50' : ''
+                                }`}
+                              >
+                                <div className="flex items-start justify-between gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      storage.markCustomerNotificationRead(n.id);
+                                      setIsNotifOpen(false);
+                                      navigate(`/order-status/${n.orderId}`);
+                                    }}
+                                    className="text-left flex-1"
+                                  >
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      <span className="text-xs font-black text-slate-900">
+                                        {n.title}
+                                      </span>
+                                      {n.verifiedByVoice && (
+                                        <span className="inline-flex items-center gap-0.5 text-[9px] font-bold bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded">
+                                          <ShieldCheck className="w-2.5 h-2.5" />
+                                          Voice Verified
+                                        </span>
+                                      )}
+                                    </div>
+                                    <p className="text-[11px] text-slate-600 mt-0.5 leading-snug">
+                                      {localizedText}
+                                    </p>
+                                    <span className="text-[10px] text-slate-400 block mt-1">
+                                      {n.timestamp}
+                                    </span>
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => speakNotification(n)}
+                                    className="p-1.5 rounded-lg bg-emerald-100 hover:bg-emerald-200 text-emerald-800 shrink-0 transition"
+                                    title="Listen to voice notification"
+                                  >
+                                    <Volume2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Reset Demo Data button */}
               <button
                 onClick={handleResetData}
