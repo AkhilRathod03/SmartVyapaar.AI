@@ -532,6 +532,14 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
     };
   }, []);
 
+  useEffect(() => {
+    const syncProfile = () => {
+      setVoiceProfile(voiceBiometrics.getProfile(shop.id));
+    };
+    window.addEventListener('impulx_voiceprint_updated', syncProfile);
+    return () => window.removeEventListener('impulx_voiceprint_updated', syncProfile);
+  }, [shop.id]);
+
   // Subscribe to storage orders
   useEffect(() => {
     const checkOrders = () => {

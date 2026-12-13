@@ -438,7 +438,7 @@ class AIService {
     };
   }
 
-  private isProductMatching(inv: InventoryItem, canonicalTarget: string): boolean {
+  public isProductMatching(inv: InventoryItem, canonicalTarget: string): boolean {
     const invName = inv.productName.toLowerCase();
     const target = canonicalTarget.toLowerCase();
 

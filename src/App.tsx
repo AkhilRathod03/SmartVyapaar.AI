@@ -26,6 +26,7 @@ import { KhataManagement } from './pages/shopkeeper/KhataManagement';
 import { SalesExpensesPage } from './pages/shopkeeper/SalesExpensesPage';
 import { ReportsPage } from './pages/shopkeeper/ReportsPage';
 import { ShopProfilePage } from './pages/shopkeeper/ShopProfilePage';
+import { ShopSettingsPage } from './pages/shopkeeper/ShopSettingsPage';
 
 // Scroll to top helper
 const ScrollToTop = () => {
@@ -139,6 +140,7 @@ export const App: React.FC = () => {
             <Route path="sales-expenses" element={<SalesExpensesPage />} />
             <Route path="reports" element={<ReportsPage />} />
             <Route path="profile" element={<ShopProfilePage />} />
+            <Route path="settings" element={<ShopSettingsPage />} />
           </Route>
 
           {/* Fallback */}

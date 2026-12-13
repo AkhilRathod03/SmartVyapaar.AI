@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { Link } from 'react-router-dom';
 import {
   Store,
   MapPin,
@@ -15,12 +16,12 @@ import {
   Copy,
   ExternalLink,
   AudioWaveform,
+  ArrowRight,
 } from 'lucide-react';
 import { storage } from '../../services/storageService';
 import { qrService } from '../../services/qrService';
 import { voiceBiometrics } from '../../services/voiceBiometricsService';
 import { Shop, ShopkeeperVoiceProfile } from '../../types';
-import { VoiceEnrollmentModal } from '../../components/shopkeeper/VoiceEnrollmentModal';
 
 export const ShopProfilePage: React.FC = () => {
   const [shop, setShop] = useState<Shop>(
@@ -29,10 +30,7 @@ export const ShopProfilePage: React.FC = () => {
   const [isSaved, setIsSaved] = useState(false);
   const [shopQRDataUrl, setShopQRDataUrl] = useState<string>('');
   const [copiedLink, setCopiedLink] = useState(false);
-  const [isVoiceModalOpen, setIsVoiceModalOpen] = useState(false);
-  const [voiceProfile, setVoiceProfile] = useState<ShopkeeperVoiceProfile | null>(() =>
-    voiceBiometrics.getProfile(shop.id)
-  );
+  const voiceProfile: ShopkeeperVoiceProfile | null = voiceBiometrics.getProfile(shop.id);
 
   useEffect(() => {
     qrService.generateShopQR(shop.id, shop.name).then((res) => {
@@ -220,22 +218,14 @@ export const ShopProfilePage: React.FC = () => {
             </p>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={() => setIsVoiceModalOpen(true)}
-          className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs transition shrink-0 shadow-md"
+        <Link
+          to="/shopkeeper/settings"
+          className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs transition shrink-0 shadow-md"
         >
-          {voiceProfile ? 'Manage Voiceprint & PIN' : 'Enroll Shopkeeper Voice'}
-        </button>
+          <span>{voiceProfile ? 'Manage in Settings & Voice ID' : 'Enroll Voice in Settings'}</span>
+          <ArrowRight className="w-3.5 h-3.5" />
+        </Link>
       </div>
-
-      <VoiceEnrollmentModal
-        isOpen={isVoiceModalOpen}
-        onClose={() => setIsVoiceModalOpen(false)}
-        shopId={shop.id}
-        shopkeeperName={ownerName}
-        onProfileUpdated={(updated) => setVoiceProfile(updated)}
-      />
 
       <form onSubmit={handleSave} className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-5 text-xs">
         <h3 className="font-bold text-slate-900 text-sm pb-2 border-b border-slate-100">

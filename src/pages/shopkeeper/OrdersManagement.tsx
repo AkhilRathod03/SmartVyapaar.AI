@@ -401,6 +401,11 @@ export const OrdersManagement: React.FC = () => {
                       <span className="px-3 py-1 rounded-full text-xs font-black bg-amber-500 text-slate-950 uppercase tracking-wide animate-pulse">
                         ● NEW ORDER REQUEST
                       </span>
+                      {order.orderSource && (
+                        <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-blue-100 text-blue-800 border border-blue-200">
+                          {order.orderSource}
+                        </span>
+                      )}
                       <span className="text-xs text-slate-400 font-semibold">• {order.createdAt}</span>
                     </div>
 
@@ -433,6 +438,11 @@ export const OrdersManagement: React.FC = () => {
                       </div>
                       <div className="text-[11px] text-slate-500 mt-1">
                         Payment Mode: <strong className="text-slate-800 uppercase">{order.paymentMethod || 'Cash on Delivery'}</strong>
+                        {order.deliveryInstructions && (
+                          <span className="block text-emerald-700 font-semibold mt-0.5">
+                            Note: {order.deliveryInstructions}
+                          </span>
+                        )}
                       </div>
                     </div>
                   </div>

@@ -1,94 +1,212 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import {
-  MessageSquare,
   X,
   Send,
   PhoneCall,
   Store,
   Clock,
-  ArrowRight,
-  ShieldCheck,
-  HelpCircle,
   Mic,
   MicOff,
   Volume2,
   VolumeX,
-  ShoppingBag,
   Sparkles,
   CheckCircle2,
-  FileText,
-  Compass,
+  Pause,
+  Play,
+  Square,
+  RotateCcw,
+  Search,
+  ChevronDown,
+  MapPin,
+  ShieldCheck,
+  Receipt,
+  Package,
 } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
-import { aiService } from '../../services/aiService';
+import { useNavigate, useLocation } from 'react-router-dom';
 import { storage } from '../../services/storageService';
 import { pdfService } from '../../services/pdfService';
+import { unifiedVoiceEngine } from '../../services/unifiedVoiceEngine';
+import { voiceBiometrics } from '../../services/voiceBiometricsService';
 import { useLanguage } from '../../context/LanguageContext';
+import {
+  ConversationSegment,
+  InvoiceRecord,
+  LiveSessionStatus,
+  Order,
+  Shop,
+  UnifiedDraftBill,
+  UnifiedOrderingMode,
+} from '../../types';
+import { UnifiedDraftBillCard } from './UnifiedDraftBillCard';
 
-interface Message {
+interface ChatMessage {
   id: string;
   sender: 'bot' | 'user';
   text: string;
   time: string;
   suggestedActions?: { label: string; action: string; data?: any }[];
-  stagedOrder?: any;
 }
 
 export const AIReceptionistWidget: React.FC = () => {
-  const [isOpen, setIsOpen] = useState(false);
-  const [input, setInput] = useState('');
-  const [isVoiceActive, setIsVoiceActive] = useState(false);
-  const [isListening, setIsListening] = useState(false);
-  const [interimSpeech, setInterimSpeech] = useState('');
-  const [isSoundMuted, setIsSoundMuted] = useState(false);
-  const [stagedOrder, setStagedOrder] = useState<any>(null);
-  const { t, language } = useLanguage();
-
-  const primaryShop = storage.getShopById('shop-1') || storage.getShops()[0];
-
-  const recognitionRef = useRef<any>(null);
-  const isRecognitionRunningRef = useRef<boolean>(false);
-  const isSpeakingRef = useRef<boolean>(false);
-  const isVoiceActiveRef = useRef<boolean>(false);
-  const silenceTimerRef = useRef<any>(null);
-  const transcriptRef = useRef<string>('');
-  const chatBottomRef = useRef<HTMLDivElement>(null);
+  const { language, setLanguage } = useLanguage();
   const navigate = useNavigate();
+  const location = useLocation();
+  const isShopkeeperRoute = location.pathname.startsWith('/shopkeeper');
 
-  const getGreeting = () => {
-    if (language === 'te') {
-      return `నమస్కారం! నేను మీ 24/7 AI అసిస్టెంట్. మీరు నేరుగా వాయిస్ ద్వారా మాట్లాడి సరుకులు ఆర్డర్ చేయవచ్చు, లేదా ఏదైనా ప్రశ్న అడగవచ్చు. క్రింద ఉన్న మైక్ బటన్ నొక్కండి లేదా టైప్ చేయండి! 🎙️`;
-    }
-    if (language === 'hi') {
-      return `नमस्ते! मैं आपका 24/7 AI असिस्टेंट हूँ। आप सीधे बोलकर किराने का सामान ऑर्डर कर सकते हैं, या दुकान की जानकारी ले सकते हैं। माइक दबाएं या लिखें! 🎙️`;
-    }
-    return `Hello! I'm your 24/7 AI Voice Assistant. Speak directly to place grocery orders hands-free, track deliveries, or ask anything! 🎙️`;
-  };
+  const [isOpen, setIsOpen] = useState(false);
+  const [mode, setMode] = useState<UnifiedOrderingMode>(isShopkeeperRoute ? 'mode_a' : 'mode_b');
+  const [shops, setShops] = useState<Shop[]>(() => storage.getShops());
+  const [selectedShopId, setSelectedShopId] = useState<string>(
+    () => storage.getShops()[0]?.id || 'shop-1'
+  );
+  const [selectedShopExplicitly, setSelectedShopExplicitly] = useState(false);
+  const [showShopPicker, setShowShopPicker] = useState(false);
+  const [showShopCatalog, setShowShopCatalog] = useState(false);
+  const [shopSearchTerm, setShopSearchTerm] = useState('');
 
-  const [messages, setMessages] = useState<Message[]>([
+  const selectedShop = shops.find((s) => s.id === selectedShopId) || shops[0];
+  const shopInventory = storage.getInventory(selectedShop.id);
+
+  // Unified Voice & Session States
+  const [sessionStatus, setSessionStatus] = useState<LiveSessionStatus>('ready');
+  const [consentGranted, setConsentGranted] = useState(false);
+  const [isListening, setIsListening] = useState(false);
+  const [isPaused, setIsPaused] = useState(false);
+  const [interimSpeech, setInterimSpeech] = useState('');
+  const [sessionSeconds, setSessionSeconds] = useState(0);
+  const [isSoundMuted, setIsSoundMuted] = useState(false);
+  const [speechVolume, setSpeechVolume] = useState(1);
+
+  // Conversation, Draft & Confirmed States
+  const [input, setInput] = useState('');
+  const [segments, setSegments] = useState<ConversationSegment[]>([]);
+  const [draft, setDraft] = useState<UnifiedDraftBill>(() =>
+    unifiedVoiceEngine.createEmptyDraft(selectedShop, isShopkeeperRoute ? 'mode_a' : 'mode_b')
+  );
+  const [ambiguousShopChoices, setAmbiguousShopChoices] = useState<Shop[]>([]);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [confirmedResult, setConfirmedResult] = useState<{
+    mode: 'mode_a' | 'mode_b';
+    order: Order;
+    invoice?: InvoiceRecord;
+  } | null>(null);
+  const [showShopkeeperModal, setShowShopkeeperModal] = useState(false);
+
+  const [messages, setMessages] = useState<ChatMessage[]>(() => [
     {
       id: 'msg-init',
       sender: 'bot',
-      text: getGreeting(),
+      text:
+        language === 'te'
+          ? `నమస్కారం! నేను మీ IMPULX AI 24/7 అసిస్టెంట్. ముందుగా షాప్ ఎంచుకొని వాయిస్ లేదా టెక్స్ట్ ద్వారా ఆర్డర్ చేయండి.`
+          : language === 'hi'
+          ? `नमस्ते! मैं आपका IMPULX AI 24/7 असिस्टेंट हूँ। अपनी दुकान चुनें और बोलकर या लिखकर ऑर्डर करें।`
+          : `Welcome to IMPULX AI! Select any local shop above, then tap "Speak Your Order" or type what you need.`,
       time: 'Just now',
       suggestedActions: [
-        { label: language === 'te' ? '🎙️ 2 ప్యాకెట్ల పాలు, 1 బ్రెడ్ ఆర్డర్' : language === 'hi' ? '🎙️ 2 पैकेट दूध, 1 ब्रेड ऑर्डर' : '🎙️ Order 2 milk, 1 bread', action: 'ask', data: '2 packets milk, 1 bread kavali' },
-        { label: language === 'te' ? '📦 నా ఆర్డర్ ఎక్కడుంది?' : language === 'hi' ? '📦 मेरा ऑर्डर कहाँ है?' : "📦 Where is my order?", action: 'ask', data: "What's my order status?" },
-        { label: language === 'te' ? '📄 నా ఖాతా స్టేట్‌మెంట్ PDF' : language === 'hi' ? '📄 खाता स्टेटमेंट PDF' : '📄 My Khata PDF', action: 'get_khata_pdf' },
-        { label: language === 'te' ? '📞 దుకాణదారుడితో మాట్లాడండి' : language === 'hi' ? '📞 दुकानदार को कॉल' : '📞 Call Store Owner', action: 'talk_shopkeeper' },
+        { label: '🛒 Order 1kg Rice, 2 Oil, 5 Soaps', action: 'ask', data: 'I need 1 kg rice, 2 litres oil and 5 soaps' },
+        { label: '📦 Order Status', action: 'ask', data: 'Where is my order?' },
+        { label: '📄 My Khata PDF', action: 'get_khata_pdf' },
+        { label: '📞 Call Store', action: 'talk_shopkeeper' },
       ],
     },
   ]);
 
-  const [showShopkeeperModal, setShowShopkeeperModal] = useState(false);
+  const recognitionRef = useRef<any>(null);
+  const isRecognitionRunningRef = useRef(false);
+  const wantListeningRef = useRef(false);
+  const isSpeakingRef = useRef(false);
+  const silenceTimerRef = useRef<any>(null);
+  const transcriptRef = useRef('');
+  const draftRef = useRef(draft);
+  const modeRef = useRef(mode);
+  const selectedShopExplicitRef = useRef(selectedShopExplicitly);
+  const sessionIdempotencyRef = useRef(`idem-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
+  const scrollRef = useRef<HTMLDivElement>(null);
+
+  draftRef.current = draft;
+  modeRef.current = mode;
+  selectedShopExplicitRef.current = selectedShopExplicitly;
+
+  // Sync shops & inventory when storage updates
+  useEffect(() => {
+    const sync = () => setShops(storage.getShops());
+    const unsub = storage.subscribe(sync);
+    return () => unsub();
+  }, []);
+
+  // Auto-sync default mode when switching between Customer & Shopkeeper routes while closed
+  useEffect(() => {
+    if (!isOpen) {
+      const targetMode: UnifiedOrderingMode = isShopkeeperRoute ? 'mode_a' : 'mode_b';
+      setMode(targetMode);
+      setDraft((prev) => ({
+        ...prev,
+        mode: targetMode,
+        orderType: targetMode === 'mode_a' ? 'pickup' : prev.orderType,
+      }));
+    }
+  }, [isShopkeeperRoute, isOpen]);
+
+  // Conversation timer while Mode A listening is active
+  useEffect(() => {
+    if (!isListening || isPaused) return;
+    const interval = window.setInterval(() => {
+      setSessionSeconds((s) => s + 1);
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [isListening, isPaused]);
 
   useEffect(() => {
     if (isOpen) {
-      chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+      scrollRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
-  }, [messages, isOpen]);
+  }, [messages, segments, draft, confirmedResult, isOpen]);
 
-  // TTS Helper for Voice feedback
+  const formatTimer = (sec: number) => {
+    const mins = Math.floor(sec / 60);
+    const rem = sec % 60;
+    return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+  };
+
+  // Switch Mode explicitly
+  const handleSwitchMode = (nextMode: UnifiedOrderingMode) => {
+    stopVoiceSession();
+    setMode(nextMode);
+    setConfirmedResult(null);
+    sessionIdempotencyRef.current = `idem-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    setDraft(unifiedVoiceEngine.createEmptyDraft(selectedShop, nextMode));
+    setSessionSeconds(0);
+    setSessionStatus('ready');
+  };
+
+  // Strict Isolated Shop Selection
+  const handleSelectShop = (shop: Shop) => {
+    setSelectedShopId(shop.id);
+    setSelectedShopExplicitly(true);
+    setShowShopPicker(false);
+    setAmbiguousShopChoices([]);
+    setConfirmedResult(null);
+    sessionIdempotencyRef.current = `idem-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+    setDraft((prev) => ({
+      ...unifiedVoiceEngine.createEmptyDraft(shop, prev.mode, prev.deliveryAddress),
+    }));
+
+    const welcomeMsg =
+      language === 'te'
+        ? `స్వాగతం! ${shop.name} (${shop.locality}) ఎంచుకోబడింది. మీకు ఏ సరుకులు కావాలో చెప్పండి లేదా టైప్ చేయండి.`
+        : language === 'hi'
+        ? `स्वागत है! ${shop.name} (${shop.locality}) चुन लिया गया है। आपको क्या ऑर्डर करना है?`
+        : `Welcome! ${shop.name} (${shop.locality}) is selected. What would you like to order?`;
+
+    setMessages((prev) => [
+      ...prev,
+      { id: `bot-${Date.now()}`, sender: 'bot', text: welcomeMsg, time: 'Just now' },
+    ]);
+  };
+
+  // Text-To-Speech Output
   const speakAI = useCallback(
     (text: string, onEnd?: () => void, targetLangCode?: string) => {
       if (isSoundMuted || !('speechSynthesis' in window)) {
@@ -107,42 +225,48 @@ export const AIReceptionistWidget: React.FC = () => {
         const utterance = new SpeechSynthesisUtterance(text);
         const lang = targetLangCode || (language === 'te' ? 'te-IN' : language === 'hi' ? 'hi-IN' : 'en-IN');
         utterance.lang = lang;
-        utterance.rate = 0.95;
+        utterance.volume = speechVolume;
+        utterance.rate = 0.96;
 
         const voices = window.speechSynthesis.getVoices();
-        const preferredVoice = voices.find(
+        const preferred = voices.find(
           (v) => v.lang.startsWith(lang.slice(0, 2)) || v.lang.includes('IN')
         );
-        if (preferredVoice) utterance.voice = preferredVoice;
+        if (preferred) utterance.voice = preferred;
 
         isSpeakingRef.current = true;
-
-        const handleDone = () => {
+        const done = () => {
           isSpeakingRef.current = false;
           onEnd?.();
-          if (isVoiceActiveRef.current) {
-            setTimeout(() => {
-              startListening();
-            }, 250);
+          if (wantListeningRef.current && !isPaused) {
+            setTimeout(() => startSpeechRecognition(), 220);
           }
         };
-
-        utterance.onend = handleDone;
-        utterance.onerror = handleDone;
+        utterance.onend = done;
+        utterance.onerror = done;
         window.speechSynthesis.speak(utterance);
       } catch {
         isSpeakingRef.current = false;
         onEnd?.();
       }
     },
-    [isSoundMuted, language]
+    [isSoundMuted, language, speechVolume, isPaused]
   );
 
-  // Speech Recognition management
-  const startListening = useCallback(() => {
+  // Foreground Speech Recognition + Optional DSP Monitor
+  const startSpeechRecognition = useCallback(async () => {
     const SpeechRecognition =
       (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (!SpeechRecognition) return;
+    if (!SpeechRecognition) {
+      setSessionStatus('connection_lost');
+      return;
+    }
+
+    try {
+      if (typeof navigator !== 'undefined' && Boolean(navigator.mediaDevices) && modeRef.current === 'mode_a') {
+        voiceBiometrics.startAudioMonitor(draftRef.current.shopId);
+      }
+    } catch {}
 
     try {
       if (recognitionRef.current) {
@@ -160,11 +284,12 @@ export const AIReceptionistWidget: React.FC = () => {
       recognition.onstart = () => {
         isRecognitionRunningRef.current = true;
         setIsListening(true);
+        setIsPaused(false);
+        setSessionStatus('listening');
       };
 
       recognition.onresult = (event: any) => {
         if (isSpeakingRef.current) return;
-
         let interim = '';
         let final = '';
 
@@ -184,545 +309,955 @@ export const AIReceptionistWidget: React.FC = () => {
           if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
           silenceTimerRef.current = setTimeout(() => {
             if (transcriptRef.current.trim().length > 1) {
-              handleProcessCustomerSpeech(transcriptRef.current.trim());
+              const committed = transcriptRef.current.trim();
+              transcriptRef.current = '';
+              setInterimSpeech('');
+              handleUnifiedSubmission(committed, true);
             }
-          }, 700);
+          }, 800);
         }
       };
 
       recognition.onerror = (e: any) => {
         isRecognitionRunningRef.current = false;
-        if (e.error === 'not-allowed') {
-          setIsVoiceActive(false);
-          isVoiceActiveRef.current = false;
+        if (e.error === 'not-allowed' || e.error === 'network' || e.error === 'audio-capture') {
+          setSessionStatus('connection_lost');
+          wantListeningRef.current = false;
+          setIsListening(false);
         }
       };
 
       recognition.onend = () => {
         isRecognitionRunningRef.current = false;
-        setIsListening(false);
-        if (isVoiceActiveRef.current && !isSpeakingRef.current) {
+        if (wantListeningRef.current && !isPaused && !isSpeakingRef.current) {
           setTimeout(() => {
-            if (isVoiceActiveRef.current && !isSpeakingRef.current) {
-              startListening();
+            if (wantListeningRef.current && !isPaused && !isSpeakingRef.current) {
+              startSpeechRecognition();
             }
           }, 180);
+        } else {
+          setIsListening(false);
         }
       };
 
       recognition.start();
-      isRecognitionRunningRef.current = true;
-      setIsListening(true);
     } catch {
+      setSessionStatus('connection_lost');
       isRecognitionRunningRef.current = false;
     }
-  }, [language]);
+  }, [language, isPaused]);
 
-  const stopListening = useCallback(() => {
-    isVoiceActiveRef.current = false;
-    setIsVoiceActive(false);
+  const stopVoiceSession = useCallback(() => {
+    wantListeningRef.current = false;
     setIsListening(false);
+    setIsPaused(false);
+    setInterimSpeech('');
+    if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
     if (recognitionRef.current) {
       try {
         recognitionRef.current.abort();
       } catch {}
       recognitionRef.current = null;
     }
+    voiceBiometrics.stopAudioMonitor();
+    setSessionStatus((prev) => (prev === 'listening' ? 'ready' : prev));
   }, []);
 
-  const toggleVoiceMode = () => {
-    if (isVoiceActive) {
-      stopListening();
-    } else {
-      isVoiceActiveRef.current = true;
-      setIsVoiceActive(true);
-      startListening();
+  const handleStartLiveVoice = () => {
+    if (mode === 'mode_a' && !consentGranted) {
+      return;
     }
+    wantListeningRef.current = true;
+    setIsPaused(false);
+    startSpeechRecognition();
   };
 
-  // Process customer voice utterances
-  const handleProcessCustomerSpeech = (spokenText: string) => {
-    const raw = spokenText.trim();
-    if (!raw) return;
-    const lower = raw.toLowerCase();
-
-    // 1. Confirm Order Intent
-    const isConfirm =
-      lower.includes('confirm order') ||
-      lower.includes('order pettu') ||
-      lower.includes('place order') ||
-      lower.includes('place this order') ||
-      lower.includes('ha order pettu') ||
-      lower.includes('bhej do') ||
-      lower.includes('order confirm') ||
-      lower.includes('ఖాయం') ||
-      lower.includes('ఆర్డర్ పెట్టు') ||
-      lower.includes('ऑर्डर लगाओ') ||
-      lower.includes('हाँ ऑर्डर लगाओ') ||
-      lower === 'yes' ||
-      lower === 'confirm' ||
-      lower === 'ok' ||
-      lower === 'sare' ||
-      lower === 'avunu';
-
-    if (isConfirm && stagedOrder) {
-      const createdOrder = aiService.finalizeVoiceOrder(
-        stagedOrder,
-        'Akhil Kumar',
-        '+91 98765 43210',
-        'Flat 302, Sai Residency, Lingampally'
-      );
-
-      setStagedOrder(null);
-      setInterimSpeech('');
-
-      const confirmText =
-        language === 'te'
-          ? `మీ ఆర్డర్ #${createdOrder.orderNumber} విజయవంతంగా నమోదైంది! దుకాణదారుడు సరుకులను ప్యాక్ చేస్తున్నారు. లైవ్ ట్రాకింగ్ పేజీకి వెళ్తున్నాం... 🛵`
-          : language === 'hi'
-          ? `आपका ऑर्डर #${createdOrder.orderNumber} सफलतापूर्वक दर्ज हो गया है! दुकानदार सामान पैक कर रहा है। लाइव ट्रैकिंग पेज खोल रहे हैं... 🛵`
-          : `Order #${createdOrder.orderNumber} placed successfully! The store is preparing your items. Redirecting to live tracking... 🛵`;
-
-      const botMsg: Message = {
-        id: `bot-${Date.now()}`,
-        sender: 'bot',
-        text: confirmText,
-        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        suggestedActions: [
-          { label: '🛵 View Order Status', action: 'track_order', data: createdOrder.id },
-        ],
-      };
-
-      setMessages((prev) => [...prev, { id: `user-${Date.now()}`, sender: 'user', text: raw, time: 'Just now' }, botMsg]);
-
-      speakAI(confirmText, () => {
-        navigate(`/order-status/${createdOrder.id}`);
-        setIsOpen(false);
-      });
-      return;
+  const handlePauseListening = () => {
+    setIsPaused(true);
+    wantListeningRef.current = false;
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.abort();
+      } catch {}
     }
-
-    // 2. Navigation Intent
-    const isNav =
-      lower.includes('open khata') ||
-      lower.includes('my khata') ||
-      lower.includes('khata book') ||
-      lower.includes('orders') ||
-      lower.includes('my orders') ||
-      lower.includes('search') ||
-      lower.includes('shops') ||
-      lower.includes('home');
-
-    if (isNav) {
-      setInterimSpeech('');
-      let path = '/';
-      let navMsg = 'Navigating...';
-
-      if (lower.includes('khata')) {
-        path = '/my-khata';
-        navMsg = language === 'te' ? 'మీ ఖాతా పేజీకి వెళ్తున్నాం... 📖' : 'Opening your Khata balance... 📖';
-      } else if (lower.includes('order')) {
-        path = '/orders';
-        navMsg = language === 'te' ? 'మీ ఆర్డర్ల పేజీకి వెళ్తున్నాం... 🛍️' : 'Opening your orders history... 🛍️';
-      } else if (lower.includes('shop')) {
-        path = '/shops';
-        navMsg = language === 'te' ? 'దగ్గర్లోని షాపుల జాబితా తెరుస్తున్నాం... 🏪' : 'Showing neighborhood shops... 🏪';
-      } else if (lower.includes('search')) {
-        path = '/search';
-        navMsg = language === 'te' ? 'సరుకుల సెర్చ్ పేజీకి వెళ్తున్నాం... 🔍' : 'Opening search... 🔍';
-      }
-
-      speakAI(navMsg, () => {
-        navigate(path);
-        setIsOpen(false);
-      });
-      return;
-    }
-
-    // 3. Customer Statement PDF Intent
-    if (lower.includes('pdf') || lower.includes('statement') || lower.includes('పిడిఎఫ్')) {
-      const customers = storage.getCustomers();
-      const akhil = customers.find((c) => c.name.toLowerCase().includes('akhil')) || customers[0];
-      if (akhil) {
-        const txns = storage.getKhata('shop-1', akhil.id);
-        pdfService.generateCustomerStatement(akhil, txns, primaryShop);
-
-        const reply =
-          language === 'te'
-            ? `మీ ఖాతా స్టేట్‌మెంట్ PDF విజయవంతంగా డౌన్‌లోడ్ చేయబడింది (బకాయి ₹${akhil.khataBalance}). 📄`
-            : language === 'hi'
-            ? `आपका खाता स्टेटमेंट PDF डाउनलोड हो गया है (बाकी ₹${akhil.khataBalance})। 📄`
-            : `Downloaded your Khata statement PDF (Balance: ₹${akhil.khataBalance}). 📄`;
-
-        setMessages((prev) => [
-          ...prev,
-          { id: `user-${Date.now()}`, sender: 'user', text: raw, time: 'Just now' },
-          { id: `bot-${Date.now()}`, sender: 'bot', text: reply, time: 'Just now' },
-        ]);
-        speakAI(reply);
-        return;
-      }
-    }
-
-    // 4. Voice Grocery Order Parsing
-    const orderParsed = aiService.parseCustomerVoiceOrder(raw, primaryShop.id);
-    if (orderParsed.success && orderParsed.items.length > 0) {
-      setStagedOrder({
-        shopId: orderParsed.shop.id,
-        shopName: orderParsed.shop.name,
-        items: orderParsed.items,
-        subtotal: orderParsed.subtotal,
-        deliveryFee: orderParsed.deliveryFee,
-        total: orderParsed.total,
-      });
-
-      const userMsg: Message = {
-        id: `user-${Date.now()}`,
-        sender: 'user',
-        text: raw,
-        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      };
-
-      const botMsg: Message = {
-        id: `bot-${Date.now()}`,
-        sender: 'bot',
-        text: orderParsed.spokenReply,
-        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        stagedOrder: {
-          shopName: orderParsed.shop.name,
-          items: orderParsed.items,
-          total: orderParsed.total,
-        },
-        suggestedActions: [
-          { label: language === 'te' ? '✅ ఆర్డర్ కన్ఫర్మ్ చేయండి' : language === 'hi' ? '✅ ऑर्डर कन्फर्म करें' : '✅ Confirm & Place Order', action: 'confirm_voice_order' },
-          { label: '❌ Cancel', action: 'cancel_voice_order' },
-        ],
-      };
-
-      setMessages((prev) => [...prev, userMsg, botMsg]);
-      speakAI(orderParsed.ttsAudioText || orderParsed.spokenReply, undefined, orderParsed.targetLangCode);
-      return;
-    }
-
-    // 5. General AI Q&A Fallback
-    handleSend(raw);
+    setIsListening(false);
+    setSessionStatus('ready');
   };
 
-  const handleSend = (textToSend?: string) => {
-    const query = (textToSend || input).trim();
-    if (!query) return;
+  const handleResumeListening = () => {
+    wantListeningRef.current = true;
+    setIsPaused(false);
+    startSpeechRecognition();
+  };
 
-    const userMsg: Message = {
-      id: `user-${Date.now()}`,
-      sender: 'user',
-      text: query,
-      time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+  useEffect(() => {
+    return () => {
+      stopVoiceSession();
+      if ('speechSynthesis' in window) window.speechSynthesis.cancel();
     };
+  }, [stopVoiceSession]);
 
-    setMessages((prev) => [...prev, userMsg]);
-    setInput('');
+  // Unified Processor for BOTH Voice and Typing across Mode A & Mode B
+  const handleUnifiedSubmission = (rawText: string, fromVoice: boolean = false) => {
+    const cleaned = rawText.trim();
+    if (!cleaned) return;
+    setSessionStatus('processing');
 
-    setTimeout(() => {
-      const response = aiService.answerCustomerQuestion(query);
-      const botMsg: Message = {
-        id: `bot-${Date.now()}`,
-        sender: 'bot',
-        text: response.answer,
-        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        suggestedActions: response.suggestedActions,
+    const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+    // Record speaker segment in Mode A
+    if (modeRef.current === 'mode_a') {
+      const speakerInfo = unifiedVoiceEngine.classifySpeakerRole(cleaned, draftRef.current.shopId);
+      const seg: ConversationSegment = {
+        id: `seg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        speaker: speakerInfo.speaker,
+        speakerConfidence: speakerInfo.confidence,
+        text: cleaned,
+        timestamp: nowTime,
       };
-      setMessages((prev) => [...prev, botMsg]);
-    }, 350);
-  };
-
-  const handleActionClick = (action: { label: string; action: string; data?: any }) => {
-    if (action.action === 'ask') {
-      handleProcessCustomerSpeech(action.data);
-    } else if (action.action === 'view_shop') {
-      navigate(`/shop/${action.data}`);
-      setIsOpen(false);
-    } else if (action.action === 'search') {
-      navigate(`/search?q=${encodeURIComponent(action.data || '')}`);
-      setIsOpen(false);
-    } else if (action.action === 'track_order') {
-      navigate(`/order-status/${action.data}`);
-      setIsOpen(false);
-    } else if (action.action === 'talk_shopkeeper') {
-      setShowShopkeeperModal(true);
-    } else if (action.action === 'get_khata_pdf') {
-      handleProcessCustomerSpeech('download my khata statement pdf');
-    } else if (action.action === 'confirm_voice_order') {
-      handleProcessCustomerSpeech('confirm order');
-    } else if (action.action === 'cancel_voice_order') {
-      setStagedOrder(null);
-      const cancelReply = language === 'te' ? 'ఆర్డర్ రద్దు చేయబడింది.' : 'Order draft cancelled.';
+      setSegments((prev) => [...prev, seg]);
+    } else {
       setMessages((prev) => [
         ...prev,
-        { id: `bot-${Date.now()}`, sender: 'bot', text: cancelReply, time: 'Just now' },
+        { id: `user-${Date.now()}`, sender: 'user', text: cleaned, time: nowTime },
       ]);
     }
+
+    const res = unifiedVoiceEngine.processUnifiedInput({
+      text: cleaned,
+      draft: draftRef.current,
+      language,
+      selectedShopExplicitly: selectedShopExplicitRef.current,
+    });
+
+    // Update shop if explicitly named by user
+    if (res.detectedShop) {
+      setSelectedShopId(res.detectedShop.id);
+      setSelectedShopExplicitly(true);
+    }
+
+    if (res.ambiguousShops && res.ambiguousShops.length > 0) {
+      setAmbiguousShopChoices(res.ambiguousShops);
+    } else {
+      setAmbiguousShopChoices([]);
+    }
+
+    setDraft(res.draft);
+
+    if (res.draft.items.length > 0) {
+      setSessionStatus(
+        res.draft.status === 'awaiting_customer_confirmation' ? 'waiting_confirmation' : 'draft_ready'
+      );
+    } else {
+      setSessionStatus(isListening ? 'listening' : 'ready');
+    }
+
+    // Handle special actions (Khata PDF / Track Order)
+    if (res.actionHint === 'khata_pdf') {
+      const customers = storage.getCustomers();
+      const targetCust = customers.find((c) => c.name.toLowerCase().includes('akhil')) || customers[0];
+      if (targetCust) {
+        const txns = storage.getKhata(selectedShop.id, targetCust.id);
+        pdfService.generateCustomerStatement(targetCust, txns, selectedShop);
+      }
+    }
+
+    const localizedReply =
+      language === 'te' ? res.replyTe : language === 'hi' ? res.replyHi : res.replyEn;
+
+    if (modeRef.current === 'mode_b') {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `bot-${Date.now()}`,
+          sender: 'bot',
+          text: localizedReply,
+          time: nowTime,
+          suggestedActions:
+            res.actionHint === 'track_order' && res.orderToTrackId
+              ? [{ label: '🛵 Open Live Tracking', action: 'track_order', data: res.orderToTrackId }]
+              : undefined,
+        },
+      ]);
+    }
+
+    if (fromVoice) {
+      speakAI(res.ttsText || localizedReply, undefined, res.langCode);
+    }
+  };
+
+  // Explicit Approval Confirmation (Mode A Finalizes Sale & Invoice; Mode B Submits Home Order)
+  const handleConfirmUnifiedOrder = (paymentVerifiedOnline: boolean) => {
+    if (draft.items.length === 0 || isSubmitting) return;
+    setIsSubmitting(true);
+    setSessionStatus('order_confirmed');
+
+    const shop = shops.find((s) => s.id === draft.shopId) || selectedShop;
+    const idempotencyKey = sessionIdempotencyRef.current;
+
+    if (draft.mode === 'mode_a') {
+      const { order, invoice } = storage.finalizeInShopLiveSale(
+        draft,
+        draft.paymentMethod,
+        paymentVerifiedOnline,
+        idempotencyKey
+      );
+      setConfirmedResult({ mode: 'mode_a', order, invoice });
+      setSessionStatus('bill_generated');
+      setTimeout(() => setSessionStatus('saved'), 450);
+      speakAI('Your sale has been successfully recorded.');
+    } else {
+      const order = storage.createHomeVoiceOrder(draft, idempotencyKey);
+      setConfirmedResult({ mode: 'mode_b', order });
+      setSessionStatus('saved');
+
+      const confirmVoice = `Your order has been sent to ${shop.name}.`;
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `bot-confirm-${Date.now()}`,
+          sender: 'bot',
+          text:
+            language === 'te'
+              ? `${shop.name} కు మీ ఆర్డర్ #${order.orderNumber} విజయవంతంగా పంపబడింది! మొత్తం ₹${order.total}.`
+              : language === 'hi'
+              ? `आपका ऑर्डर #${order.orderNumber} ${shop.name} को सफलतापूर्वक भेज दिया गया है! कुल ₹${order.total}।`
+              : `Your order request #${order.orderNumber} has been successfully sent to ${shop.name}.`,
+          time: 'Just now',
+          suggestedActions: [{ label: '🛵 View Live Order Status', action: 'track_order', data: order.id }],
+        },
+      ]);
+      speakAI(confirmVoice);
+    }
+
+    setIsSubmitting(false);
+  };
+
+  const handleUpdateDraftQty = (idx: number, delta: number) => {
+    setDraft((prev) => {
+      const items = [...prev.items];
+      const item = items[idx];
+      if (!item) return prev;
+      const nextQty = item.quantity + delta;
+      if (nextQty <= 0) {
+        items.splice(idx, 1);
+      } else {
+        const capped = Math.min(nextQty, Math.max(1, item.availableStock));
+        items[idx] = { ...item, quantity: capped, totalPrice: item.unitPrice * capped };
+      }
+      const subtotal = items.reduce((s, it) => s + it.totalPrice, 0);
+      const deliveryFee =
+        prev.mode === 'mode_b' && prev.orderType === 'delivery' && subtotal > 0
+          ? selectedShop.deliveryMinOrder && subtotal >= selectedShop.deliveryMinOrder
+            ? 0
+            : selectedShop.deliveryFee
+          : 0;
+      const total = Math.max(0, subtotal - prev.discount + prev.tax + deliveryFee);
+      return { ...prev, items, subtotal, deliveryFee, total };
+    });
+  };
+
+  const handleRemoveDraftItem = (idx: number) => {
+    setDraft((prev) => {
+      const items = prev.items.filter((_, i) => i !== idx);
+      const subtotal = items.reduce((s, it) => s + it.totalPrice, 0);
+      const deliveryFee =
+        prev.mode === 'mode_b' && prev.orderType === 'delivery' && subtotal > 0
+          ? selectedShop.deliveryMinOrder && subtotal >= selectedShop.deliveryMinOrder
+            ? 0
+            : selectedShop.deliveryFee
+          : 0;
+      const total = Math.max(0, subtotal - prev.discount + prev.tax + deliveryFee);
+      return { ...prev, items, subtotal, deliveryFee, total };
+    });
+  };
+
+  const handleClearConversation = () => {
+    stopVoiceSession();
+    setSegments([]);
+    setConfirmedResult(null);
+    setSessionSeconds(0);
+    setSessionStatus('ready');
+    sessionIdempotencyRef.current = `idem-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    setDraft(unifiedVoiceEngine.createEmptyDraft(selectedShop, mode));
+  };
+
+  const filteredShops = shops.filter(
+    (s) =>
+      s.name.toLowerCase().includes(shopSearchTerm.toLowerCase()) ||
+      s.locality.toLowerCase().includes(shopSearchTerm.toLowerCase())
+  );
+
+  const statusLabelMap: Record<LiveSessionStatus, { text: string; tone: string }> = {
+    ready: { text: 'Ready', tone: 'bg-slate-800 text-slate-300 border-slate-700' },
+    listening: { text: 'Listening', tone: 'bg-emerald-500/20 text-emerald-300 border-emerald-400/50 animate-pulse' },
+    processing: { text: 'Processing', tone: 'bg-blue-500/20 text-blue-300 border-blue-400/50' },
+    draft_ready: { text: 'Draft Ready', tone: 'bg-cyan-500/20 text-cyan-300 border-cyan-400/50' },
+    waiting_confirmation: { text: 'Waiting Confirmation', tone: 'bg-amber-500/20 text-amber-300 border-amber-400/50' },
+    order_confirmed: { text: 'Order Confirmed', tone: 'bg-emerald-500/20 text-emerald-300 border-emerald-400/50' },
+    bill_generated: { text: 'Bill Generated', tone: 'bg-emerald-500/25 text-emerald-200 border-emerald-400' },
+    saved: { text: 'Saved Successfully', tone: 'bg-emerald-600 text-white border-emerald-400' },
+    connection_lost: { text: 'Connection Lost', tone: 'bg-rose-500/20 text-rose-300 border-rose-400/50' },
   };
 
   return (
     <>
-      {/* Floating 24/7 AI Voice & Support Pill */}
+      {/* EXISTING SINGLE FLOATING VOICE ORDER AI BUTTON (Preserved Identity + Subtle Animations) */}
       {!isOpen && (
         <button
           onClick={() => setIsOpen(true)}
-          className="fixed bottom-6 right-6 z-40 bg-slate-900 hover:bg-slate-800 text-white pl-3.5 pr-4 py-2.5 rounded-full shadow-2xl transition-all flex items-center gap-2.5 border-2 border-emerald-500/70 group scale-100 hover:scale-105"
+          className={`impulx-voice-pill fixed ${
+            isShopkeeperRoute ? 'bottom-20 md:bottom-6' : 'bottom-6'
+          } right-4 sm:right-6 z-40 bg-slate-900 hover:bg-slate-800 text-white pl-3.5 pr-4 py-2.5 rounded-full transition-all flex items-center gap-2.5 border-2 border-emerald-500/70 group scale-100 hover:scale-105 active:scale-95 overflow-hidden`}
           title="Open 24/7 Live AI Voice Assistant"
+          aria-label="Live Voice Order AI — 24/7 Live"
         >
-          <div className="w-7 h-7 rounded-full bg-emerald-500 text-slate-950 flex items-center justify-center font-bold text-xs shadow-md">
-            <Mic className="w-4 h-4 text-slate-950 animate-pulse" />
+          {/* Subtle diagonal glass light reflection */}
+          <span
+            aria-hidden="true"
+            className="impulx-voice-pill-sheen absolute inset-y-0 w-10 bg-gradient-to-r from-transparent via-white/15 to-transparent pointer-events-none"
+          />
+
+          <div className="relative w-7 h-7 rounded-full bg-emerald-500 text-slate-950 flex items-center justify-center font-bold text-xs shadow-md shrink-0">
+            <span
+              aria-hidden="true"
+              className="absolute inset-0 rounded-full bg-emerald-400/50 animate-ping motion-reduce:animate-none"
+            />
+            <Mic className="relative w-4 h-4 text-slate-950" />
           </div>
-          <div className="text-left">
+
+          <div className="relative text-left">
             <span className="font-extrabold text-xs block text-white leading-tight">
               {language === 'te' ? 'వాయిస్ ఆర్డర్ & AI' : language === 'hi' ? 'वॉइस ऑर्डर & AI' : 'Live Voice Order AI'}
             </span>
-            <span className="text-[10px] text-emerald-400 font-semibold block leading-tight">
-              ● 24/7 Live
+            <span className="text-[10px] text-emerald-400 font-semibold flex items-center gap-1.5 leading-tight">
+              <span>● 24/7 Live</span>
+              {/* Subtle sound-wave movement */}
+              <span aria-hidden="true" className="inline-flex items-end gap-[2px] h-2.5">
+                <span className="impulx-wave-bar-1 w-[2px] h-2 bg-emerald-400 rounded-full origin-bottom" />
+                <span className="impulx-wave-bar-2 w-[2px] h-2.5 bg-emerald-300 rounded-full origin-bottom" />
+                <span className="impulx-wave-bar-3 w-[2px] h-1.5 bg-emerald-400 rounded-full origin-bottom" />
+              </span>
             </span>
           </div>
         </button>
       )}
 
-      {/* Expanded Support & Live Voice Drawer */}
+      {/* UNIFIED IMPULX AI LIVE VOICE, RECEPTIONIST & ORDERING DRAWER */}
       {isOpen && (
-        <div className="fixed bottom-5 right-5 z-50 w-full sm:w-[410px] h-[580px] max-h-[88vh] bg-white rounded-3xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden animate-slideUp">
-          {/* Header */}
-          <div className="p-4 bg-slate-900 text-white flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <div className="w-9 h-9 rounded-xl bg-emerald-500 text-slate-950 flex items-center justify-center font-bold">
-                <Store className="w-5 h-5" />
-              </div>
-              <div>
-                <div className="flex items-center gap-1.5">
-                  <h3 className="font-bold text-sm">
-                    {language === 'te' ? '24/7 AI వాయిస్ అసిస్టెంట్' : language === 'hi' ? '24/7 AI वॉइस असिस्टेंट' : '24/7 Live Voice Copilot'}
-                  </h3>
-                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span>
+        <div
+          className={`fixed ${
+            isShopkeeperRoute ? 'bottom-16 md:bottom-5' : 'bottom-4 sm:bottom-5'
+          } right-3 sm:right-5 z-50 w-[calc(100vw-24px)] sm:w-[465px] h-[650px] max-h-[90vh] bg-slate-950 text-white rounded-3xl shadow-2xl border border-blue-500/40 flex flex-col overflow-hidden animate-slideUp`}
+        >
+          {/* 1. Header: IMPULX AI Identity, Language, Volume, Mute & Close */}
+          <div className="p-3.5 sm:p-4 bg-gradient-to-r from-slate-950 via-blue-950 to-slate-900 border-b border-slate-800 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-emerald-400 to-blue-500 text-slate-950 flex items-center justify-center font-black shadow-md">
+                  <Sparkles className="w-5 h-5" />
                 </div>
-                <p className="text-[11px] text-slate-300">
-                  {primaryShop.name} ({primaryShop.locality})
-                </p>
+                <div>
+                  <div className="flex items-center gap-1.5">
+                    <h3 className="font-black text-sm tracking-tight text-white">IMPULX AI</h3>
+                    <span className="text-[9px] font-black uppercase bg-emerald-500/20 text-emerald-300 border border-emerald-400/40 px-2 py-0.5 rounded-full">
+                      ● 24/7 Unified
+                    </span>
+                  </div>
+                  <p className="text-[10px] text-slate-300">
+                    Voice Ordering, Live Shop Billing & AI Receptionist
+                  </p>
+                </div>
               </div>
-            </div>
 
-            <div className="flex items-center gap-1">
-              <button
-                onClick={() => setIsSoundMuted(!isSoundMuted)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-white"
-                title={isSoundMuted ? 'Unmute voice' : 'Mute voice'}
-              >
-                {isSoundMuted ? <VolumeX className="w-4 h-4 text-amber-400" /> : <Volume2 className="w-4 h-4" />}
-              </button>
-              <button
-                onClick={() => {
-                  stopListening();
-                  setIsOpen(false);
-                }}
-                className="text-slate-400 hover:text-white p-1.5 rounded-lg"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-          </div>
-
-          {/* 24/7 Live Voice Order Bar */}
-          <div className="p-3 bg-gradient-to-r from-emerald-900 via-slate-900 to-slate-900 text-white border-b border-emerald-800/40 flex items-center justify-between gap-3">
-            <button
-              onClick={toggleVoiceMode}
-              className={`flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-bold transition shadow-md ${
-                isVoiceActive
-                  ? 'bg-emerald-500 text-slate-950 animate-pulse'
-                  : 'bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-emerald-500/40'
-              }`}
-            >
-              {isVoiceActive ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
-              <span>
-                {isVoiceActive
-                  ? language === 'te'
-                    ? '● లైవ్ వింటున్నాను...'
-                    : language === 'hi'
-                    ? '● लाइव सुन रहे हैं...'
-                    : '● Live Voice Active'
-                  : language === 'te'
-                  ? 'వాయిస్ మైక్ ఆన్ చేయండి'
-                  : language === 'hi'
-                  ? 'वॉइस माइक चालू करें'
-                  : 'Start Live Voice Order'}
-              </span>
-            </button>
-
-            <span className="text-[11px] text-slate-300 font-medium truncate">
-              {isVoiceActive ? (interimSpeech ? `"${interimSpeech}"` : 'సరుకుల పేర్లు చెప్పండి...') : 'బోల్కర్ ఆర్డర్ చేయండి'}
-            </span>
-          </div>
-
-          {/* Messages Area */}
-          <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-slate-50/70">
-            {messages.map((msg) => (
-              <div
-                key={msg.id}
-                className={`flex flex-col ${msg.sender === 'user' ? 'items-end' : 'items-start'}`}
-              >
-                <div
-                  className={`max-w-[85%] rounded-2xl p-3 text-xs sm:text-sm leading-relaxed ${
-                    msg.sender === 'user'
-                      ? 'bg-emerald-600 text-white rounded-br-none shadow-sm font-semibold'
-                      : 'bg-white text-slate-800 rounded-bl-none border border-slate-200 shadow-sm'
-                  }`}
+              <div className="flex items-center gap-1">
+                <select
+                  value={language}
+                  onChange={(e) => setLanguage(e.target.value as any)}
+                  className="bg-slate-800 text-white text-[10px] font-bold px-2 py-1 rounded-lg border border-slate-700 cursor-pointer"
+                  aria-label="Assistant Language"
                 >
-                  <p className="whitespace-pre-line font-medium">{msg.text}</p>
+                  <option value="en">EN</option>
+                  <option value="te">తెలుగు</option>
+                  <option value="hi">हिंदी</option>
+                </select>
 
-                  {/* Staged Order Card Preview */}
-                  {msg.stagedOrder && (
-                    <div className="mt-3 p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs space-y-2 text-slate-800">
-                      <div className="font-bold text-slate-900 border-b border-slate-200 pb-1 flex items-center justify-between">
-                        <span>📦 {msg.stagedOrder.shopName}</span>
-                        <span className="text-emerald-700 font-black">₹{msg.stagedOrder.total}</span>
-                      </div>
-                      <div className="space-y-1">
-                        {msg.stagedOrder.items.map((it: any, i: number) => (
-                          <div key={i} className="flex justify-between text-slate-600">
-                            <span>{it.quantity} × {it.productName.split('(')[0]}</span>
-                            <span className="font-bold text-slate-900">₹{it.totalPrice}</span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
+                <button
+                  type="button"
+                  onClick={() => setSpeechVolume((v) => (v >= 1 ? 0.5 : 1))}
+                  className="text-[10px] font-bold px-1.5 py-1 rounded-lg bg-slate-800 text-slate-300 hover:text-white border border-slate-700"
+                  title="Toggle Voice Volume (50% / 100%)"
+                >
+                  {Math.round(speechVolume * 100)}%
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsSoundMuted(!isSoundMuted);
+                    if (!isSoundMuted && 'speechSynthesis' in window) window.speechSynthesis.cancel();
+                  }}
+                  className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800"
+                  title={isSoundMuted ? 'Unmute Voice Notifications' : 'Mute Voice Notifications'}
+                >
+                  {isSoundMuted ? <VolumeX className="w-4 h-4 text-amber-400" /> : <Volume2 className="w-4 h-4" />}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    stopVoiceSession();
+                    setIsOpen(false);
+                  }}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
+                  aria-label="Close AI Assistant"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Unified Workflow Mode Switcher: Mode B (Home Order) vs Mode A (In-Shop Billing) */}
+            <div className="grid grid-cols-2 gap-1.5 bg-slate-900/90 p-1 rounded-xl border border-slate-800">
+              <button
+                type="button"
+                onClick={() => handleSwitchMode('mode_b')}
+                className={`py-1.5 px-2.5 rounded-lg text-[11px] font-black transition flex items-center justify-center gap-1.5 ${
+                  mode === 'mode_b'
+                    ? 'bg-gradient-to-r from-blue-600 to-emerald-500 text-white shadow'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <span>Mode B: Home Order</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSwitchMode('mode_a')}
+                className={`py-1.5 px-2.5 rounded-lg text-[11px] font-black transition flex items-center justify-center gap-1.5 ${
+                  mode === 'mode_a'
+                    ? 'bg-gradient-to-r from-emerald-500 to-teal-500 text-slate-950 shadow'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <span>Mode A: Live Shop Billing</span>
+              </button>
+            </div>
+          </div>
+
+          {/* 2. Particular Shop Selection Bar (Strict Shop Isolation) */}
+          <div className="px-3.5 py-2.5 bg-slate-900 border-b border-slate-800 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Store className="w-4 h-4 text-emerald-400 shrink-0" />
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-xs font-black text-white truncate">{selectedShop.name}</span>
+                    <span className="text-[10px] font-bold text-amber-300 shrink-0">★ {selectedShop.rating}</span>
+                  </div>
+                  <p className="text-[10px] text-slate-400 truncate">
+                    {selectedShop.locality} • Owner: {selectedShop.ownerName} •{' '}
+                    {selectedShop.isDeliveryAvailable ? '🚚 Delivery + Pickup' : '🏪 Pickup Only'}
+                  </p>
                 </div>
-                <span className="text-[10px] text-slate-400 mt-1 px-1">{msg.time}</span>
+              </div>
 
-                {/* Suggested Action Buttons if present */}
-                {msg.suggestedActions && (
-                  <div className="mt-2 flex flex-wrap gap-1.5 max-w-[90%]">
-                    {msg.suggestedActions.map((action, idx) => (
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowShopCatalog(!showShopCatalog);
+                    setShowShopPicker(false);
+                  }}
+                  className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[10px] font-bold text-cyan-300 border border-slate-700 flex items-center gap-1"
+                >
+                  <Package className="w-3 h-3" />
+                  <span>Items ({shopInventory.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowShopPicker(!showShopPicker);
+                    setShowShopCatalog(false);
+                  }}
+                  className="px-2 py-1 rounded-lg bg-blue-600/30 hover:bg-blue-600/50 text-[10px] font-bold text-blue-200 border border-blue-400/40 flex items-center gap-1"
+                >
+                  <span>Change</span>
+                  <ChevronDown className="w-3 h-3" />
+                </button>
+              </div>
+            </div>
+
+            {/* Ambiguous Shop Clarification Chips */}
+            {ambiguousShopChoices.length > 0 && (
+              <div className="p-2 rounded-xl bg-amber-950/60 border border-amber-500/40 space-y-1.5">
+                <span className="text-[10px] font-bold text-amber-200 block">
+                  Select exact shop to keep catalog & prices isolated:
+                </span>
+                <div className="flex flex-wrap gap-1">
+                  {ambiguousShopChoices.map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => handleSelectShop(s)}
+                      className="px-2 py-1 rounded-lg bg-amber-500 text-slate-950 text-[10px] font-black hover:bg-amber-400"
+                    >
+                      {s.name} ({s.locality})
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Searchable Shop Switcher */}
+            {showShopPicker && (
+              <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-700 space-y-2 max-h-52 overflow-y-auto">
+                <div className="flex items-center gap-2 bg-slate-900 px-2.5 py-1.5 rounded-lg border border-slate-700">
+                  <Search className="w-3.5 h-3.5 text-slate-400" />
+                  <input
+                    type="text"
+                    value={shopSearchTerm}
+                    onChange={(e) => setShopSearchTerm(e.target.value)}
+                    placeholder="Search shop name or area..."
+                    className="w-full bg-transparent text-xs text-white focus:outline-none"
+                  />
+                </div>
+                <div className="space-y-1">
+                  {filteredShops.map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => handleSelectShop(s)}
+                      className={`w-full text-left p-2 rounded-xl border transition text-[11px] flex items-center justify-between ${
+                        s.id === selectedShop.id
+                          ? 'bg-emerald-950/70 border-emerald-500 text-white'
+                          : 'bg-slate-900/70 border-slate-800 hover:border-slate-600 text-slate-200'
+                      }`}
+                    >
+                      <div>
+                        <span className="font-bold block">{s.name}</span>
+                        <span className="text-[10px] text-slate-400 flex items-center gap-1">
+                          <MapPin className="w-2.5 h-2.5 text-emerald-400" />
+                          {s.locality} • {s.isDeliveryAvailable ? 'Delivery' : 'Pickup Only'}
+                        </span>
+                      </div>
+                      <span className="text-[10px] font-bold text-amber-300">★ {s.rating}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Live Selected Shop Catalog Inspector */}
+            {showShopCatalog && (
+              <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-700 space-y-1.5 max-h-48 overflow-y-auto">
+                <div className="flex items-center justify-between text-[10px] font-bold text-emerald-300">
+                  <span>{selectedShop.name} Live Catalog & Stock</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigate(`/shop/${selectedShop.id}`);
+                      setIsOpen(false);
+                    }}
+                    className="underline text-cyan-300"
+                  >
+                    Open Full Store
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 gap-1">
+                  {shopInventory.map((inv) => (
+                    <div
+                      key={inv.id}
+                      className="flex items-center justify-between px-2 py-1 rounded-lg bg-slate-900 text-[10px]"
+                    >
+                      <span className="text-slate-200 truncate pr-2">
+                        {inv.productName} ({inv.quantity} {inv.unit})
+                      </span>
                       <button
-                        key={idx}
-                        onClick={() => handleActionClick(action)}
-                        className={`text-xs font-bold px-3 py-1.5 rounded-xl border transition flex items-center gap-1.5 ${
-                          action.action === 'confirm_voice_order'
-                            ? 'bg-emerald-600 text-white border-emerald-600 hover:bg-emerald-700 shadow-sm'
-                            : action.action === 'talk_shopkeeper'
-                            ? 'bg-amber-100 text-amber-900 border-amber-300 hover:bg-amber-200'
-                            : 'bg-white text-slate-800 border-slate-300 hover:bg-slate-100 shadow-sm'
-                        }`}
+                        type="button"
+                        onClick={() => handleUnifiedSubmission(`Add 1 ${inv.productName}`, false)}
+                        className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-bold shrink-0"
                       >
-                        <span>{action.label}</span>
+                        ₹{inv.price} +
                       </button>
-                    ))}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* 3. WORKFLOW BODY */}
+          {mode === 'mode_a' ? (
+            /* ================= MODE A: IN-SHOP LIVE CONVERSATION & AUTOMATIC BILLING ================= */
+            <div className="flex-1 overflow-y-auto p-3.5 space-y-3 bg-slate-950/90">
+              {/* Consent & Live Microphone Control Deck */}
+              <div className="p-3 rounded-2xl bg-slate-900 border border-emerald-500/30 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span
+                    className={`text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full border ${statusLabelMap[sessionStatus].tone}`}
+                  >
+                    {statusLabelMap[sessionStatus].text}
+                  </span>
+                  <div className="flex items-center gap-2 text-[11px] font-bold text-slate-300">
+                    <Clock className="w-3.5 h-3.5 text-cyan-400" />
+                    <span>{formatTimer(sessionSeconds)}</span>
+                  </div>
+                </div>
+
+                {/* Explicit Recording Consent Checkbox */}
+                <label className="flex items-start gap-2 p-2 rounded-xl bg-slate-950/70 border border-slate-800 text-[10px] text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={consentGranted}
+                    onChange={(e) => setConsentGranted(e.target.checked)}
+                    className="mt-0.5 rounded text-emerald-500"
+                  />
+                  <span>
+                    <strong className="text-emerald-300">Customer Recording Notice & Consent:</strong> Visible mic stays active in foreground only during this session. Speaker labels are advisory — always verify bill before saving.
+                  </span>
+                </label>
+
+                {/* Live Controls: Start / Pause / Resume / Stop / Generate Draft / Clear */}
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {!isListening && !isPaused ? (
+                    <button
+                      type="button"
+                      disabled={!consentGranted}
+                      onClick={handleStartLiveVoice}
+                      className="flex-1 py-2 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5 transition"
+                    >
+                      <Mic className="w-3.5 h-3.5" />
+                      <span>Start Live Conversation</span>
+                    </button>
+                  ) : isListening ? (
+                    <button
+                      type="button"
+                      onClick={handlePauseListening}
+                      className="flex-1 py-2 px-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5 transition"
+                    >
+                      <Pause className="w-3.5 h-3.5" />
+                      <span>Pause Listening</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleResumeListening}
+                      className="flex-1 py-2 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5 transition"
+                    >
+                      <Play className="w-3.5 h-3.5" />
+                      <span>Resume Listening</span>
+                    </button>
+                  )}
+
+                  {(isListening || isPaused) && (
+                    <button
+                      type="button"
+                      onClick={stopVoiceSession}
+                      className="py-2 px-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs flex items-center gap-1 transition"
+                      title="Stop Listening"
+                    >
+                      <Square className="w-3.5 h-3.5" />
+                      <span>Stop</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={handleClearConversation}
+                    className="py-2 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs flex items-center gap-1 border border-slate-700"
+                    title="Clear Conversation & Draft"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                {/* Live Animated Waveform when recording */}
+                {isListening && (
+                  <div className="p-2 rounded-xl bg-emerald-950/50 border border-emerald-500/40 flex items-center justify-between gap-2 text-[11px]">
+                    <div className="flex items-center gap-2 text-emerald-300 font-bold">
+                      <span className="w-2 h-2 rounded-full bg-rose-500 animate-ping" />
+                      <span>LIVE RECORDING ACTIVE</span>
+                    </div>
+                    <div className="flex items-end gap-1 h-4">
+                      <span className="impulx-wave-bar-1 w-1 h-3 bg-emerald-400 rounded-full origin-bottom" />
+                      <span className="impulx-wave-bar-2 w-1 h-4 bg-cyan-300 rounded-full origin-bottom" />
+                      <span className="impulx-wave-bar-3 w-1 h-2.5 bg-emerald-400 rounded-full origin-bottom" />
+                      <span className="impulx-wave-bar-1 w-1 h-3.5 bg-cyan-300 rounded-full origin-bottom" />
+                    </div>
+                  </div>
+                )}
+
+                {interimSpeech && (
+                  <div className="p-2 rounded-xl bg-blue-950/60 border border-blue-400/40 text-[11px] text-cyan-200 font-semibold">
+                    Hearing: "{interimSpeech}"
                   </div>
                 )}
               </div>
-            ))}
-            <div ref={chatBottomRef} />
-          </div>
 
-          {/* Quick Direct Call & Khata Bar */}
-          <div className="px-3 py-2 bg-amber-50 border-t border-amber-200/80 flex items-center justify-between text-xs">
-            <span className="font-bold text-amber-900">
-              {primaryShop.name} ({primaryShop.ownerName})
-            </span>
-            <a
-              href={`tel:${primaryShop.phone}`}
-              className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center gap-1 transition text-[11px]"
-            >
-              <PhoneCall className="w-3 h-3" />
-              <span>Call</span>
-            </a>
-          </div>
+              {/* Live Diarized Conversation Segments */}
+              {segments.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[10px] font-bold text-slate-400 uppercase px-1">
+                    <span>Live Shop Transcript (Speaker Diarization)</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDraft((d) => ({ ...d, status: 'awaiting_customer_confirmation' }))
+                      }
+                      className="text-emerald-400 hover:underline flex items-center gap-1"
+                    >
+                      <Receipt className="w-3 h-3" />
+                      <span>Generate Draft Bill</span>
+                    </button>
+                  </div>
+                  <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                    {segments.map((seg) => (
+                      <div
+                        key={seg.id}
+                        className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 text-[11px] space-y-1"
+                      >
+                        <div className="flex items-center justify-between text-[10px]">
+                          <span
+                            className={`font-black px-2 py-0.5 rounded-full ${
+                              seg.speaker === 'Shopkeeper'
+                                ? 'bg-emerald-500/20 text-emerald-300'
+                                : seg.speaker === 'Customer'
+                                ? 'bg-blue-500/20 text-blue-300'
+                                : 'bg-slate-700 text-slate-300'
+                            }`}
+                          >
+                            {seg.speaker}
+                            {seg.speakerConfidence ? ` (${seg.speakerConfidence}%)` : ''}
+                          </span>
+                          <span className="text-slate-500">{seg.timestamp}</span>
+                        </div>
+                        <p className="text-slate-200 font-medium">"{seg.text}"</p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
-          {/* Input Area */}
+              {/* Mode A Draft Bill & Approval */}
+              <UnifiedDraftBillCard
+                draft={draft}
+                shop={selectedShop}
+                onUpdateQuantity={handleUpdateDraftQty}
+                onRemoveItem={handleRemoveDraftItem}
+                onChangeOrderType={(ot) => setDraft((d) => ({ ...d, orderType: ot }))}
+                onChangeAddress={(addr) => setDraft((d) => ({ ...d, deliveryAddress: addr }))}
+                onChangeInstructions={(inst) => setDraft((d) => ({ ...d, deliveryInstructions: inst }))}
+                onChangePaymentMethod={(pm) => setDraft((d) => ({ ...d, paymentMethod: pm }))}
+                onChangeDiscount={(disc) =>
+                  setDraft((d) => ({
+                    ...d,
+                    discount: disc,
+                    total: Math.max(0, d.subtotal - disc + d.tax),
+                  }))
+                }
+                onConfirmOrder={handleConfirmUnifiedOrder}
+                onCancelOrder={handleClearConversation}
+                isSubmitting={isSubmitting}
+                confirmedResult={confirmedResult}
+                onStartNewOrder={handleClearConversation}
+              />
+
+              <div ref={scrollRef} />
+            </div>
+          ) : (
+            /* ================= MODE B: CUSTOMER HOME ORDERING (VOICE + TEXT) & 24/7 RECEPTIONIST ================= */
+            <div className="flex-1 overflow-y-auto p-3.5 space-y-3 bg-slate-950/90">
+              {/* Prominent "Speak Your Order" Control Bar */}
+              <div className="p-3 rounded-2xl bg-gradient-to-r from-blue-950 via-slate-900 to-emerald-950 border border-emerald-500/35 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={isListening ? stopVoiceSession : handleStartLiveVoice}
+                    className={`flex-1 py-2.5 px-3.5 rounded-xl font-black text-xs flex items-center justify-center gap-2 transition shadow-md ${
+                      isListening
+                        ? 'bg-emerald-500 text-slate-950 animate-pulse'
+                        : 'bg-white text-slate-950 hover:bg-emerald-50'
+                    }`}
+                  >
+                    {isListening ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4 text-emerald-700" />}
+                    <span>{isListening ? 'Listening... Tap to Stop' : 'Speak Your Order'}</span>
+                  </button>
+
+                  <span
+                    className={`text-[10px] font-bold px-2.5 py-1 rounded-full border shrink-0 ${statusLabelMap[sessionStatus].tone}`}
+                  >
+                    {statusLabelMap[sessionStatus].text}
+                  </span>
+                </div>
+
+                {interimSpeech ? (
+                  <p className="text-[11px] text-emerald-300 font-bold truncate">
+                    Recognizing: "{interimSpeech}"
+                  </p>
+                ) : (
+                  <p className="text-[10px] text-slate-300">
+                    Try saying: "I need 1 kg rice, 2 litres oil and 5 soaps from {selectedShop.name}"
+                  </p>
+                )}
+              </div>
+
+              {/* Conversation Thread */}
+              <div className="space-y-2.5">
+                {messages.map((msg) => (
+                  <div
+                    key={msg.id}
+                    className={`flex flex-col ${msg.sender === 'user' ? 'items-end' : 'items-start'}`}
+                  >
+                    <div
+                      className={`max-w-[88%] rounded-2xl p-3 text-xs leading-relaxed ${
+                        msg.sender === 'user'
+                          ? 'bg-blue-600 text-white rounded-br-none font-semibold shadow-sm'
+                          : 'bg-slate-900 text-slate-100 rounded-bl-none border border-slate-800'
+                      }`}
+                    >
+                      <p className="whitespace-pre-line">{msg.text}</p>
+                    </div>
+                    <span className="text-[9px] text-slate-500 mt-0.5 px-1">{msg.time}</span>
+
+                    {msg.suggestedActions && (
+                      <div className="mt-1.5 flex flex-wrap gap-1.5 max-w-[95%]">
+                        {msg.suggestedActions.map((act, idx) => (
+                          <button
+                            key={idx}
+                            type="button"
+                            onClick={() => {
+                              if (act.action === 'ask') handleUnifiedSubmission(act.data, false);
+                              else if (act.action === 'get_khata_pdf')
+                                handleUnifiedSubmission('download my khata statement pdf', false);
+                              else if (act.action === 'talk_shopkeeper') setShowShopkeeperModal(true);
+                              else if (act.action === 'track_order') {
+                                navigate(`/order-status/${act.data}`);
+                                setIsOpen(false);
+                              }
+                            }}
+                            className="text-[11px] font-bold px-2.5 py-1 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 transition"
+                          >
+                            {act.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+
+              {/* Mode B Draft Summary & Checkout */}
+              <UnifiedDraftBillCard
+                draft={draft}
+                shop={selectedShop}
+                onUpdateQuantity={handleUpdateDraftQty}
+                onRemoveItem={handleRemoveDraftItem}
+                onChangeOrderType={(ot) =>
+                  setDraft((prev) => {
+                    const deliveryFee =
+                      ot === 'delivery' && selectedShop.isDeliveryAvailable && prev.subtotal > 0
+                        ? selectedShop.deliveryMinOrder && prev.subtotal >= selectedShop.deliveryMinOrder
+                          ? 0
+                          : selectedShop.deliveryFee
+                        : 0;
+                    return {
+                      ...prev,
+                      orderType: ot,
+                      deliveryFee,
+                      total: Math.max(0, prev.subtotal - prev.discount + prev.tax + deliveryFee),
+                    };
+                  })
+                }
+                onChangeAddress={(addr) => setDraft((d) => ({ ...d, deliveryAddress: addr }))}
+                onChangeInstructions={(inst) => setDraft((d) => ({ ...d, deliveryInstructions: inst }))}
+                onChangePaymentMethod={(pm) => setDraft((d) => ({ ...d, paymentMethod: pm }))}
+                onConfirmOrder={handleConfirmUnifiedOrder}
+                onCancelOrder={handleClearConversation}
+                isSubmitting={isSubmitting}
+                confirmedResult={confirmedResult}
+                onNavigateTrack={(orderId) => {
+                  navigate(`/order-status/${orderId}`);
+                  setIsOpen(false);
+                }}
+                onStartNewOrder={handleClearConversation}
+              />
+
+              <div ref={scrollRef} />
+            </div>
+          )}
+
+          {/* 4. TYPE TO ORDER / SIMULATE CONVERSATION BAR (Shared Same Engine) */}
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              handleProcessCustomerSpeech(input);
+              handleUnifiedSubmission(input, false);
               setInput('');
             }}
-            className="p-3 bg-white border-t border-slate-200 flex items-center gap-2"
+            className="p-3 bg-slate-900 border-t border-slate-800 flex items-center gap-2"
           >
-            <button
-              type="button"
-              onClick={toggleVoiceMode}
-              className={`p-2.5 rounded-xl border transition shrink-0 ${
-                isVoiceActive
-                  ? 'bg-emerald-600 text-white border-emerald-600 animate-pulse'
-                  : 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200'
-              }`}
-              title={isVoiceActive ? 'Stop mic' : 'Enable voice mic'}
-            >
-              {isVoiceActive ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
-            </button>
-
             <input
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
               placeholder={
-                language === 'te'
-                  ? 'సరుకులు చెప్పండి లేదా టైప్ చేయండి...'
-                  : language === 'hi'
-                  ? 'सामान बोलें या लिखें...'
-                  : 'Speak items or type a message...'
+                mode === 'mode_a'
+                  ? 'Type or speak conversation turn (e.g., Give me 2 litres oil)...'
+                  : 'Type your order here... Example: 1 kg rice, 2 litres oil and 5 soaps.'
               }
-              className="flex-1 bg-slate-100 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              className="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500"
             />
 
             <button
               type="submit"
               disabled={!input.trim()}
-              className="w-10 h-10 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white flex items-center justify-center transition shrink-0 shadow-sm"
+              aria-label="Send"
+              className="px-3.5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 font-black text-xs flex items-center gap-1 transition shrink-0 shadow-sm"
             >
-              <Send className="w-4 h-4" />
+              <Send className="w-3.5 h-3.5" />
+              <span>Send</span>
             </button>
           </form>
         </div>
       )}
 
-      {/* Talk to Human Shopkeeper Modal */}
+      {/* Store Owner Direct Call Modal */}
       {showShopkeeperModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fadeIn">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/70 backdrop-blur-sm animate-fadeIn">
           <div className="bg-white rounded-3xl max-w-sm w-full p-6 shadow-2xl border border-slate-100 text-center">
-            <div className="w-14 h-14 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center mx-auto mb-4">
+            <div className="w-14 h-14 rounded-2xl bg-emerald-100 text-emerald-700 flex items-center justify-center mx-auto mb-4">
               <PhoneCall className="w-7 h-7" />
             </div>
-            <h3 className="font-extrabold text-slate-900 text-lg">
-              {language === 'te' ? 'దుకాణ యజమానికి కాల్' : language === 'hi' ? 'दुकानदार से संपर्क' : 'Call Store Owner'}
-            </h3>
+            <h3 className="font-extrabold text-slate-900 text-lg">Call Store Owner</h3>
             <p className="text-xs text-slate-500 mt-1 mb-5">
-              {primaryShop.name} ({primaryShop.ownerName})
+              {selectedShop.name} ({selectedShop.ownerName})
             </p>
-
             <div className="bg-slate-50 rounded-2xl p-4 border border-slate-200 text-left mb-5 space-y-1.5 text-xs">
               <div className="flex justify-between text-slate-600">
-                <span>{language === 'te' ? 'దుకాణదారుడు:' : language === 'hi' ? 'दुकानदार:' : 'Shopkeeper:'}</span>
-                <span className="font-bold text-slate-900">{primaryShop.ownerName}</span>
+                <span>Shopkeeper:</span>
+                <span className="font-bold text-slate-900">{selectedShop.ownerName}</span>
               </div>
               <div className="flex justify-between text-slate-600">
-                <span>{language === 'te' ? 'ఫోన్ నంబర్:' : language === 'hi' ? 'फोन નંબર:' : 'Phone:'}</span>
-                <span className="font-bold text-emerald-700">{primaryShop.phone}</span>
+                <span>Phone:</span>
+                <span className="font-bold text-emerald-700">{selectedShop.phone}</span>
               </div>
               <div className="flex justify-between text-slate-600">
-                <span>{language === 'te' ? 'పని వేళలు:' : language === 'hi' ? 'समय:' : 'Hours:'}</span>
-                <span className="font-medium text-slate-800">{primaryShop.openingHours}</span>
+                <span>Hours:</span>
+                <span className="font-medium text-slate-800">{selectedShop.openingHours}</span>
               </div>
             </div>
-
             <div className="flex gap-2">
               <button
                 onClick={() => setShowShopkeeperModal(false)}
                 className="flex-1 py-2.5 rounded-xl border border-slate-200 text-slate-600 text-xs font-semibold"
               >
-                {language === 'te' ? 'మూసివేయి' : language === 'hi' ? 'बंद करें' : 'Close'}
+                Close
               </button>
               <a
-                href={`tel:${primaryShop.phone}`}
+                href={`tel:${selectedShop.phone}`}
                 className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-1.5"
               >
                 <PhoneCall className="w-3.5 h-3.5" />
-                <span>{language === 'te' ? 'ఇప్పుడే కాల్ చేయండి' : language === 'hi' ? 'कॉल करें' : 'Call Now'}</span>
+                <span>Call Now</span>
               </a>
             </div>
           </div>

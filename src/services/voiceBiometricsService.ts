@@ -169,6 +169,9 @@ class VoiceBiometricsService {
         `${VOICEPRINT_KEY_PREFIX}${profile.shopId}`,
         JSON.stringify(profile)
       );
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('impulx_voiceprint_updated'));
+      }
     } catch (e) {
       console.error('Failed to save shopkeeper voiceprint:', e);
     }
@@ -177,6 +180,9 @@ class VoiceBiometricsService {
   public clearProfile(shopId: string = 'shop-1'): void {
     try {
       localStorage.removeItem(`${VOICEPRINT_KEY_PREFIX}${shopId}`);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('impulx_voiceprint_updated'));
+      }
     } catch {}
   }
 

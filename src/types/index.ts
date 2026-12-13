@@ -218,9 +218,17 @@ export interface Order {
 
   // Payment Tracking
   paymentMethod?: 'cash' | 'upi' | 'qr' | 'online';
-  paymentStatus?: 'pending' | 'completed';
+  paymentStatus?: 'pending' | 'payment_initiated' | 'paid' | 'completed' | 'failed' | 'refunded';
   paymentVerified?: boolean;
   paidAmount?: number;
+
+  // Unified AI Source & Billing Audit
+  orderSource?: 'IMPULX AI Voice/Text' | 'Store QR Portal' | 'Direct';
+  deliveryInstructions?: string;
+  discount?: number;
+  tax?: number;
+  invoiceNumber?: string;
+  idempotencyKey?: string;
 
   // Timestamps & Audit
   acceptedAt?: string;
@@ -266,6 +274,99 @@ export interface Transaction {
   customerName?: string;
   amount: number;
   itemsSummary: string;
+  invoiceNumber?: string;
+  orderId?: string;
+  source?: 'live_voice_billing' | 'home_order' | 'pos' | 'khata';
+  idempotencyKey?: string;
+}
+
+export interface InvoiceRecord {
+  id: string;
+  invoiceNumber: string;
+  orderId: string;
+  shopId: string;
+  shopName: string;
+  customerName: string;
+  customerPhone: string;
+  items: OrderItem[];
+  subtotal: number;
+  discount: number;
+  tax: number;
+  deliveryFee: number;
+  total: number;
+  paymentMethod: 'cash' | 'upi' | 'qr' | 'online';
+  paymentStatus: 'pending' | 'payment_initiated' | 'paid' | 'completed' | 'failed' | 'refunded';
+  issuedAt: string;
+  mode: 'mode_a_in_shop' | 'mode_b_home_order';
+}
+
+export interface InventoryTransactionRecord {
+  id: string;
+  shopId: string;
+  productId: string;
+  productName: string;
+  delta: number;
+  previousQty: number;
+  newQty: number;
+  reason: 'sale_deduction' | 'order_reservation' | 'order_cancelled_release' | 'manual_restock';
+  referenceOrderId?: string;
+  timestamp: string;
+}
+
+export type UnifiedOrderingMode = 'mode_a' | 'mode_b';
+
+export type LiveSessionStatus =
+  | 'ready'
+  | 'listening'
+  | 'processing'
+  | 'draft_ready'
+  | 'waiting_confirmation'
+  | 'order_confirmed'
+  | 'bill_generated'
+  | 'saved'
+  | 'connection_lost';
+
+export interface ConversationSegment {
+  id: string;
+  speaker: 'Shopkeeper' | 'Customer' | 'Other';
+  speakerConfidence?: number;
+  text: string;
+  timestamp: string;
+  extractedHint?: string;
+}
+
+export interface UnifiedDraftItem {
+  productId?: string;
+  productName: string;
+  brand?: string;
+  quantity: number;
+  unit: string;
+  unitPrice: number;
+  totalPrice: number;
+  availableStock: number;
+  isAvailable: boolean;
+  notes?: string;
+}
+
+export interface UnifiedDraftBill {
+  draftId: string;
+  shopId: string;
+  shopName: string;
+  mode: UnifiedOrderingMode;
+  items: UnifiedDraftItem[];
+  missingItems: string[];
+  subtotal: number;
+  discount: number;
+  tax: number;
+  deliveryFee: number;
+  total: number;
+  orderType: 'delivery' | 'pickup';
+  customerName: string;
+  customerPhone: string;
+  deliveryAddress: string;
+  deliveryInstructions?: string;
+  paymentMethod: 'cash' | 'upi' | 'qr' | 'online';
+  status: 'draft' | 'awaiting_customer_confirmation' | 'confirmed' | 'cancelled';
 }
 
 export interface KhataTransaction {
