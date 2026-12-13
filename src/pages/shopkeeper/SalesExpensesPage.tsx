@@ -176,7 +176,23 @@ export const SalesExpensesPage: React.FC = () => {
                           {tx.type.replace('_', ' ')}
                         </span>
                       </td>
-                      <td className="py-3 px-3 font-medium text-slate-800">{tx.itemsSummary}</td>
+                      <td className="py-3 px-3 font-medium text-slate-800">
+                        <span>{tx.itemsSummary}</span>
+                        {(tx.invoiceNumber || tx.source === 'live_voice_billing') && (
+                          <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+                            {tx.invoiceNumber && (
+                              <span className="text-[10px] font-bold bg-slate-100 text-slate-700 px-1.5 py-0.5 rounded border border-slate-200">
+                                {tx.invoiceNumber}
+                              </span>
+                            )}
+                            {tx.source === 'live_voice_billing' && (
+                              <span className="text-[10px] font-bold bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded">
+                                IMPULX Live Voice Billing
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </td>
                       <td className="py-3 px-3 text-slate-600">{tx.customerName || 'Walk-in'}</td>
                       <td className="py-3 px-3 text-right font-black text-slate-900 text-sm">
                         ₹{tx.amount}

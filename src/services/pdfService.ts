@@ -730,7 +730,13 @@ export class PDFService {
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(11);
     doc.setTextColor(textDark[0], textDark[1], textDark[2]);
-    doc.text(`Order #${order.orderNumber}`, 20, 51);
+    doc.text(
+      order.invoiceNumber
+        ? `Invoice #${order.invoiceNumber} • Order #${order.orderNumber}`
+        : `Order #${order.orderNumber}`,
+      20,
+      51
+    );
     doc.text(`Status: ${order.status.toUpperCase().replace('_', ' ')}`, 115, 51);
 
     doc.setFont('helvetica', 'normal');
@@ -793,6 +799,16 @@ export class PDFService {
     doc.text(`Rs. ${order.subtotal}`, 170, y);
 
     y += 6;
+    if (order.discount && order.discount > 0) {
+      doc.text('Discount:', 140, y);
+      doc.text(`-Rs. ${order.discount}`, 170, y);
+      y += 6;
+    }
+    if (order.tax && order.tax > 0) {
+      doc.text('Applicable Tax:', 140, y);
+      doc.text(`Rs. ${order.tax}`, 170, y);
+      y += 6;
+    }
     doc.text('Delivery Fee:', 140, y);
     doc.text(`Rs. ${order.deliveryFee}`, 170, y);
 

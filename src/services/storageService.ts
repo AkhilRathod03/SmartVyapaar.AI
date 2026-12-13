@@ -10,6 +10,9 @@ import {
   DeliveryPartner,
   CustomerNotification,
   CustomerNotificationType,
+  InvoiceRecord,
+  InventoryTransactionRecord,
+  UnifiedDraftBill,
 } from '../types';
 import {
   INITIAL_SHOPS,
@@ -34,6 +37,9 @@ const STORAGE_KEYS = {
   CURRENT_LOCATION: 'vyaparai_location_v1',
   DELIVERY_PARTNERS: 'vyaparai_delivery_partners_v1',
   CUSTOMER_NOTIFICATIONS: 'vyaparai_customer_notifications_v1',
+  INVOICES: 'vyaparai_invoices_v1',
+  INVENTORY_HISTORY: 'vyaparai_inventory_history_v1',
+  IDEMPOTENCY_KEYS: 'vyaparai_idempotency_keys_v1',
 };
 
 class StorageService {
@@ -1164,6 +1170,341 @@ class StorageService {
       console.error('Error executing structured action:', e);
     }
     return false;
+  }
+
+  // UNIFIED LIVE VOICE BILLING, HOME ORDERING, INVOICES & INVENTORY AUDIT
+  public getInvoices(shopId?: string): InvoiceRecord[] {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.INVOICES);
+      const list: InvoiceRecord[] = raw ? JSON.parse(raw) : [];
+      return shopId ? list.filter((inv) => inv.shopId === shopId) : list;
+    } catch {
+      return [];
+    }
+  }
+
+  public getInventoryHistory(shopId?: string): InventoryTransactionRecord[] {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.INVENTORY_HISTORY);
+      const list: InventoryTransactionRecord[] = raw ? JSON.parse(raw) : [];
+      return shopId ? list.filter((rec) => rec.shopId === shopId) : list;
+    } catch {
+      return [];
+    }
+  }
+
+  private isIdempotencyKeyProcessed(key?: string): boolean {
+    if (!key) return false;
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.IDEMPOTENCY_KEYS);
+      const keys: string[] = raw ? JSON.parse(raw) : [];
+      return keys.includes(key);
+    } catch {
+      return false;
+    }
+  }
+
+  private recordIdempotencyKey(key?: string): void {
+    if (!key) return;
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.IDEMPOTENCY_KEYS);
+      const keys: string[] = raw ? JSON.parse(raw) : [];
+      if (!keys.includes(key)) {
+        const next = [key, ...keys].slice(0, 120);
+        localStorage.setItem(STORAGE_KEYS.IDEMPOTENCY_KEYS, JSON.stringify(next));
+      }
+    } catch {}
+  }
+
+  private appendInventoryHistory(records: InventoryTransactionRecord[]) {
+    if (!records.length) return;
+    try {
+      const existing = this.getInventoryHistory();
+      localStorage.setItem(
+        STORAGE_KEYS.INVENTORY_HISTORY,
+        JSON.stringify([...records, ...existing].slice(0, 200))
+      );
+    } catch {}
+  }
+
+  private deductShopInventoryAtomic(
+    shopId: string,
+    items: Array<{ productName: string; quantity: number }>,
+    referenceOrderId: string,
+    reason: InventoryTransactionRecord['reason']
+  ) {
+    const allInv = this.getInventory();
+    const auditLogs: InventoryTransactionRecord[] = [];
+    const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+    const updatedAll = allInv.map((inv) => {
+      if (inv.shopId !== shopId) return inv;
+      const ordered = items.find(
+        (it) =>
+          inv.productName.toLowerCase() === it.productName.toLowerCase() ||
+          inv.productName.toLowerCase().includes(it.productName.toLowerCase())
+      );
+      if (!ordered) return inv;
+
+      const prevQty = inv.quantity;
+      const nextQty = Math.max(0, prevQty - ordered.quantity);
+      const status: InventoryItem['status'] =
+        nextQty === 0 ? 'out_of_stock' : nextQty <= inv.minStockLevel ? 'low_stock' : 'in_stock';
+
+      auditLogs.push({
+        id: `invlog-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        shopId,
+        productId: inv.id,
+        productName: inv.productName,
+        delta: nextQty - prevQty,
+        previousQty: prevQty,
+        newQty: nextQty,
+        reason,
+        referenceOrderId,
+        timestamp: nowTime,
+      });
+
+      return { ...inv, quantity: nextQty, status };
+    });
+
+    localStorage.setItem(STORAGE_KEYS.INVENTORY, JSON.stringify(updatedAll));
+    this.appendInventoryHistory(auditLogs);
+  }
+
+  /**
+   * MODE B: Creates a Home Order Request strictly inside the selected shop.
+   * Keeps Order Lifecycle and Completed Sale Lifecycle separate until accepted/fulfilled.
+   */
+  public createHomeVoiceOrder(
+    draft: UnifiedDraftBill,
+    idempotencyKey?: string
+  ): Order {
+    if (idempotencyKey && this.isIdempotencyKeyProcessed(idempotencyKey)) {
+      const existing = this.getOrders().find((o) => o.idempotencyKey === idempotencyKey);
+      if (existing) return existing;
+    }
+
+    const shop = this.getShopById(draft.shopId) || this.getShops()[0];
+    const orderType: 'delivery' | 'pickup' =
+      draft.orderType === 'delivery' && shop.isDeliveryAvailable ? 'delivery' : 'pickup';
+
+    const deliveryFee =
+      orderType === 'delivery' && draft.subtotal > 0
+        ? shop.deliveryMinOrder && draft.subtotal >= shop.deliveryMinOrder
+          ? 0
+          : shop.deliveryFee
+        : 0;
+
+    const total = Math.max(0, draft.subtotal - (draft.discount || 0) + (draft.tax || 0) + deliveryFee);
+    const orderNumber = `IMP-${Math.floor(100 + Math.random() * 900)}`;
+    const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+    const newOrder: Order = {
+      id: `ord-${Date.now()}`,
+      orderNumber,
+      shopId: shop.id,
+      shopName: shop.name,
+      customerName: draft.customerName || 'Akhil Kumar',
+      customerPhone: draft.customerPhone || '+91 98765 43210',
+      deliveryAddress: orderType === 'delivery' ? draft.deliveryAddress : shop.address,
+      orderType,
+      items: draft.items.map((it) => ({
+        productName: it.productName,
+        quantity: it.quantity,
+        unitPrice: it.unitPrice,
+        totalPrice: it.totalPrice,
+        isAvailable: true,
+        unit: it.unit,
+      })),
+      subtotal: draft.subtotal,
+      deliveryFee,
+      discount: draft.discount || 0,
+      tax: draft.tax || 0,
+      total,
+      status: 'request_sent',
+      createdAt: nowTime,
+      estimatedTime: orderType === 'delivery' ? '15-25 mins (pending shop acceptance)' : 'Ready for pickup after shop confirms',
+      notes: 'Ordered via IMPULX AI Unified Voice/Text Assistant',
+      orderSource: 'IMPULX AI Voice/Text',
+      deliveryInstructions: draft.deliveryInstructions || '',
+      paymentMethod: draft.paymentMethod || 'cash',
+      paymentStatus: draft.paymentMethod === 'cash' ? 'pending' : 'payment_initiated',
+      idempotencyKey,
+      statusHistory: [
+        {
+          status: 'request_sent',
+          timestamp: nowTime,
+          note: `Home ${orderType} order submitted via IMPULX AI`,
+        },
+      ],
+    };
+
+    const all = this.getOrders();
+    all.unshift(newOrder);
+    localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(all));
+
+    // Reserve/deduct inventory once per order & log audit trail
+    this.deductShopInventoryAtomic(shop.id, draft.items, newOrder.id, 'order_reservation');
+    this.recordIdempotencyKey(idempotencyKey);
+
+    // Notify Customer (text + voice payload)
+    const notif: CustomerNotification = {
+      id: `notif-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      orderId: newOrder.id,
+      orderNumber: newOrder.orderNumber,
+      shopId: shop.id,
+      shopName: shop.name,
+      customerName: newOrder.customerName,
+      customerPhone: newOrder.customerPhone,
+      type: 'general',
+      title: `Order Request Sent (#${newOrder.orderNumber})`,
+      messageEn: `Your order has been sent to ${shop.name}. Total: ₹${newOrder.total}.`,
+      messageTe: `మీ ఆర్డర్ ${shop.name} కు పంపబడింది. మొత్తం ₹${newOrder.total}.`,
+      messageHi: `आपका ऑर्डर ${shop.name} को भेज दिया गया है। कुल राशि ₹${newOrder.total}।`,
+      voiceTextEn: `Your order has been sent to ${shop.name}.`,
+      voiceTextTe: `మీ ఆర్డర్ ${shop.name} కు పంపబడింది.`,
+      voiceTextHi: `आपका ऑर्डर ${shop.name} को भेज दिया गया है।`,
+      timestamp: nowTime,
+      isRead: false,
+      verifiedByVoice: true,
+    };
+    const existingNotifs = this.getCustomerNotifications();
+    localStorage.setItem(
+      STORAGE_KEYS.CUSTOMER_NOTIFICATIONS,
+      JSON.stringify([notif, ...existingNotifs].slice(0, 35))
+    );
+
+    this.notify();
+    return newOrder;
+  }
+
+  /**
+   * MODE A: Finalizes an approved In-Shop Conversation-to-Billing Sale.
+   * Atomically creates Invoice + Sales Transaction + Completed Archive Order + Inventory Deduction.
+   */
+  public finalizeInShopLiveSale(
+    draft: UnifiedDraftBill,
+    paymentMethod: 'cash' | 'upi' | 'qr' | 'online',
+    paymentVerified: boolean,
+    idempotencyKey?: string
+  ): { order: Order; invoice: InvoiceRecord } {
+    if (idempotencyKey && this.isIdempotencyKeyProcessed(idempotencyKey)) {
+      const existingOrder = this.getOrders().find((o) => o.idempotencyKey === idempotencyKey);
+      const existingInvoice = this.getInvoices().find(
+        (inv) => existingOrder && inv.orderId === existingOrder.id
+      );
+      if (existingOrder && existingInvoice) {
+        return { order: existingOrder, invoice: existingInvoice };
+      }
+    }
+
+    const shop = this.getShopById(draft.shopId) || this.getShops()[0];
+    const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const orderNumber = `IMP-${Math.floor(100 + Math.random() * 900)}`;
+    const invoiceNumber = `INV-IMP-${Math.floor(1000 + Math.random() * 9000)}`;
+    const orderId = `ord-${Date.now()}`;
+
+    const total = Math.max(0, draft.subtotal - (draft.discount || 0) + (draft.tax || 0));
+    const finalPaymentStatus: InvoiceRecord['paymentStatus'] =
+      paymentMethod === 'cash' || paymentVerified ? 'paid' : 'payment_initiated';
+
+    const orderItems = draft.items.map((it) => ({
+      productName: it.productName,
+      quantity: it.quantity,
+      unitPrice: it.unitPrice,
+      totalPrice: it.totalPrice,
+      isAvailable: true,
+      unit: it.unit,
+    }));
+
+    const completedOrder: Order = {
+      id: orderId,
+      orderNumber,
+      invoiceNumber,
+      shopId: shop.id,
+      shopName: shop.name,
+      customerName: draft.customerName || 'Walk-In Customer',
+      customerPhone: draft.customerPhone || 'In-Shop Counter',
+      deliveryAddress: 'In-Shop Counter Billing',
+      orderType: 'pickup',
+      items: orderItems,
+      subtotal: draft.subtotal,
+      deliveryFee: 0,
+      discount: draft.discount || 0,
+      tax: draft.tax || 0,
+      total,
+      status: 'completed',
+      createdAt: nowTime,
+      completedAt: nowTime,
+      deliveredAt: nowTime,
+      estimatedTime: 'In-Shop Counter Sale Completed ✅',
+      notes: 'Generated via IMPULX AI Live Conversation-to-Billing',
+      orderSource: 'IMPULX AI Voice/Text',
+      paymentMethod,
+      paymentStatus: finalPaymentStatus === 'paid' ? 'completed' : 'payment_initiated',
+      paymentVerified: paymentMethod === 'cash' || paymentVerified,
+      paidAmount: finalPaymentStatus === 'paid' ? total : 0,
+      qrReference: `IMPULX-${invoiceNumber}-VERIFIED`,
+      idempotencyKey,
+      statusHistory: [
+        {
+          status: 'completed',
+          timestamp: nowTime,
+          note: `In-shop live conversation approved (${invoiceNumber})`,
+        },
+      ],
+    };
+
+    const invoice: InvoiceRecord = {
+      id: `inv-${Date.now()}`,
+      invoiceNumber,
+      orderId,
+      shopId: shop.id,
+      shopName: shop.name,
+      customerName: completedOrder.customerName,
+      customerPhone: completedOrder.customerPhone,
+      items: orderItems,
+      subtotal: draft.subtotal,
+      discount: draft.discount || 0,
+      tax: draft.tax || 0,
+      deliveryFee: 0,
+      total,
+      paymentMethod,
+      paymentStatus: finalPaymentStatus,
+      issuedAt: new Date().toLocaleString(),
+      mode: 'mode_a_in_shop',
+    };
+
+    // 1. Save completed order
+    const allOrders = this.getOrders();
+    allOrders.unshift(completedOrder);
+    localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(allOrders));
+
+    // 2. Save invoice
+    const allInvoices = this.getInvoices();
+    allInvoices.unshift(invoice);
+    localStorage.setItem(STORAGE_KEYS.INVOICES, JSON.stringify(allInvoices));
+
+    // 3. Save transaction directly into Shopkeeper's existing Sales section
+    this.addTransaction({
+      shopId: shop.id,
+      date: 'Today',
+      type: paymentMethod === 'cash' ? 'cash' : 'upi',
+      customerName: completedOrder.customerName,
+      amount: total,
+      itemsSummary: orderItems.map((i) => `${i.quantity}x ${i.productName}`).join(', '),
+      invoiceNumber,
+      orderId,
+      source: 'live_voice_billing',
+      idempotencyKey,
+    });
+
+    // 4. Atomically deduct shop inventory once + record inventory history
+    this.deductShopInventoryAtomic(shop.id, draft.items, orderId, 'sale_deduction');
+    this.recordIdempotencyKey(idempotencyKey);
+
+    this.notify();
+    return { order: completedOrder, invoice };
   }
 
   // RESET

@@ -14,8 +14,10 @@ import {
   CheckCircle2,
   PhoneCall,
   Bot,
+  Settings,
 } from 'lucide-react';
 import { storage } from '../../services/storageService';
+import { voiceBiometrics } from '../../services/voiceBiometricsService';
 import { Order, InventoryItem, Transaction } from '../../types';
 import { useLanguage } from '../../context/LanguageContext';
 
@@ -73,7 +75,16 @@ export const ShopOverview: React.FC = () => {
         </div>
 
         {/* CTAs */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <Link
+            to="/shopkeeper/settings"
+            className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-900 font-bold text-xs sm:text-sm transition border border-slate-200"
+          >
+            <Settings className="w-4 h-4 text-emerald-600" />
+            <span>
+              {voiceBiometrics.getProfile(shop.id) ? 'Settings & Voice ID ✓' : 'Voice Setup & Settings'}
+            </span>
+          </Link>
           <Link
             to="/shopkeeper/mana-ai"
             className="inline-flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs sm:text-sm shadow-md transition border border-emerald-500/30"

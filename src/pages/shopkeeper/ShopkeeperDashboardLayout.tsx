@@ -3,23 +3,22 @@ import { Outlet, Link, useLocation } from 'react-router-dom';
 import {
   LayoutDashboard,
   Package,
-  Mic,
   ShoppingBag,
   BookOpen,
   DollarSign,
   BarChart3,
   Store,
+  Settings,
   Menu,
   X,
   ArrowLeft,
   Globe,
   ChevronDown,
   Bot,
-  Sparkles,
 } from 'lucide-react';
 import { storage } from '../../services/storageService';
 import { useLanguage, Language } from '../../context/LanguageContext';
-import { Shopkeeper24x7VoiceAssistant } from '../../components/shopkeeper/Shopkeeper24x7VoiceAssistant';
+import { AIReceptionistWidget } from '../../components/common/AIReceptionistWidget';
 
 export const ShopkeeperDashboardLayout: React.FC = () => {
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
@@ -88,6 +87,11 @@ export const ShopkeeperDashboardLayout: React.FC = () => {
       path: '/shopkeeper/profile',
       label: language === 'te' ? 'దుకాణం వివరాలు' : language === 'hi' ? 'दुकान प्रोफाइल' : 'Shop Profile',
       icon: Store,
+    },
+    {
+      path: '/shopkeeper/settings',
+      label: language === 'te' ? 'సెట్టింగ్స్ & వాయిస్ AI' : language === 'hi' ? 'सेटिंग्स व वॉइस AI' : 'Settings & Voice ID',
+      icon: Settings,
     },
   ];
 
@@ -290,12 +294,11 @@ export const ShopkeeperDashboardLayout: React.FC = () => {
 
         {/* Page Content */}
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-6xl w-full mx-auto pb-24 md:pb-8">
-          {/* 24/7 AI Voice Dispatcher for the Shopkeeper (Unmounted on dedicated Mana-AI page to avoid dual-mic hardware contention) */}
-          {location.pathname !== '/shopkeeper/mana-ai' && (
-            <Shopkeeper24x7VoiceAssistant shopId={shop.id} />
-          )}
           <Outlet />
         </main>
+
+        {/* Single Unified Live Voice Order AI Entry Point (Auto-defaults to Mode A Live Billing in Shopkeeper Mode) */}
+        <AIReceptionistWidget />
 
         {/* Mobile Bottom Thumb Navigation */}
         <nav className="md:hidden fixed bottom-0 left-0 right-0 z-30 bg-white border-t border-slate-200 px-2 py-1.5 flex items-center justify-around shadow-lg">
