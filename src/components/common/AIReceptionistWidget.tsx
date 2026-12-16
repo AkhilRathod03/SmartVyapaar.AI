@@ -30,7 +30,9 @@ import { useLanguage } from '../../context/LanguageContext';
 import {
   ConversationSegment,
   LiveSessionStatus,
+  ParsedProductRequest,
   Shop,
+  ShopSearchResult,
   UnifiedDraftBill,
   UnifiedOrderingMode,
 } from '../../types';
@@ -44,6 +46,8 @@ interface ChatMessage {
   sender: 'bot' | 'user';
   text: string;
   time: string;
+  availableShopResults?: ShopSearchResult[];
+  requestedProducts?: ParsedProductRequest[];
   suggestedActions?: { label: string; action: string; data?: any }[];
 }
 
@@ -706,6 +710,50 @@ export const AIReceptionistWidget: React.FC = () => {
       syncDraftToShopBasket(res.draft);
     }
 
+    // Direct booking with QR Bill ("I want to book 4 kg rice from Sri Balaji Kirana and General Stores")
+    if (res.actionHint === 'direct_book_with_qr' && res.draft.items.length > 0 && !isSubmitting) {
+      setIsSubmitting(true);
+      setSessionStatus('order_confirmed');
+      const targetShopObj = shops.find((s) => s.id === res.draft.shopId) || selectedShop;
+      storage
+        .createDirectVoiceBookingWithQR(res.draft, sessionIdempotencyRef.current)
+        .then((booked) => {
+          storage.setShopBasket(targetShopObj.id, {}, 'ai_widget');
+          setConfirmedResult({
+            mode: 'mode_b',
+            order: booked.order,
+            invoice: booked.invoice,
+            orderQrDataUrl: booked.orderQrDataUrl,
+            spotPayQrDataUrl: booked.spotPayQrDataUrl,
+            isDirectBookingWithQR: true,
+          });
+          setBillAccepted(false);
+          setSessionStatus('bill_generated');
+          setTimeout(() => setSessionStatus('saved'), 400);
+          const msgText =
+            language === 'te'
+              ? `${targetShopObj.name} లో ఆర్డర్ #${booked.order.orderNumber} (₹${booked.order.total}) బుక్ చేయబడింది! క్రింద QR బిల్లు చూడండి.`
+              : language === 'hi'
+              ? `${targetShopObj.name} से ऑर्डर #${booked.order.orderNumber} (₹${booked.order.total}) बुक हो गया है! नीचे QR बिल देखें।`
+              : `Booked Order #${booked.order.orderNumber} from ${targetShopObj.name} (Total: ₹${booked.order.total}). Your QR bill is shown below.`;
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `bot-direct-book-${Date.now()}`,
+              sender: 'bot',
+              text: msgText,
+              time: nowTime,
+              suggestedActions: [
+                { label: '🛵 View Live Order Status', action: 'track_order', data: booked.order.id },
+              ],
+            },
+          ]);
+          if (fromVoice) speakAI(res.ttsText || msgText, undefined, res.langCode);
+          setIsSubmitting(false);
+        });
+      return;
+    }
+
     // Autonomous voice order placement when customer says "order the items" / "place my order"
     if (res.actionHint === 'place_home_order_now' && res.draft.items.length > 0 && !isSubmitting) {
       setIsSubmitting(true);
@@ -739,9 +787,22 @@ export const AIReceptionistWidget: React.FC = () => {
 
     if (res.draft.items.length > 0) {
       if (res.actionHint === 'partial_spot_payment') {
+        const nextPreset = res.cashTendered ?? res.spokenPaidAmount;
+        if (nextPreset !== undefined) {
+          setSpokenPaidPreset(nextPreset);
+        }
         setBillAccepted(true);
-        setSpokenPaidPreset(res.spokenPaidAmount ?? 0);
         setSessionStatus('waiting_confirmation');
+
+        if (res.finalizeWithKhataQr) {
+          const paidAmt =
+            res.spokenPaidAmount !== undefined
+              ? res.spokenPaidAmount
+              : spokenPaidPreset !== null && spokenPaidPreset < res.draft.total
+              ? spokenPaidPreset
+              : 0;
+          handleFinalizeSpotQRBill(paidAmt, res.cashTendered, res.draft);
+        }
       } else {
         const isSpokenBillAcceptance =
           res.actionHint === 'awaiting_confirmation' ||
@@ -782,6 +843,8 @@ export const AIReceptionistWidget: React.FC = () => {
           sender: 'bot',
           text: localizedReply,
           time: nowTime,
+          availableShopResults: res.availableShopResults,
+          requestedProducts: res.requestedProducts,
           suggestedActions:
             res.actionHint === 'track_order' && res.orderToTrackId
               ? [{ label: '🛵 Open Live Tracking', action: 'track_order', data: res.orderToTrackId }]
@@ -817,29 +880,36 @@ export const AIReceptionistWidget: React.FC = () => {
   };
 
   // Customer accepted total bill & completed spot payment (full or partial + remaining to Khata with unique QR)
-  const handleFinalizeSpotQRBill = async (paidNowAmount: number) => {
-    if (draft.items.length === 0 || isSubmitting) return;
+  const handleFinalizeSpotQRBill = async (
+    paidNowAmount: number,
+    cashTendered?: number,
+    overrideDraft?: UnifiedDraftBill
+  ) => {
+    const activeDraft = overrideDraft || draft;
+    if (activeDraft.items.length === 0 || isSubmitting) return;
     setIsSubmitting(true);
     setSessionStatus('order_confirmed');
 
-    const shop = shops.find((s) => s.id === draft.shopId) || selectedShop;
+    const shop = shops.find((s) => s.id === activeDraft.shopId) || selectedShop;
     const idempotencyKey = sessionIdempotencyRef.current;
 
     const result = await storage.finalizeSpotBillWithPartialAndKhata({
-      draft,
+      draft: activeDraft,
       paidNowAmount,
-      paymentMethod: draft.paymentMethod || 'upi',
+      cashTendered,
+      paymentMethod: activeDraft.paymentMethod || 'upi',
       idempotencyKey,
     });
 
     setConfirmedResult({
-      mode: draft.mode,
+      mode: activeDraft.mode,
       order: result.order,
       invoice: result.invoice,
       orderQrDataUrl: result.orderQrDataUrl,
       khataQrDataUrl: result.khataQrDataUrl,
       khataQrReference: result.khataQrReference,
       paidAmount: result.paidAmount,
+      cashChange: result.cashChange,
       remainingKhataBalance: result.remainingKhataBalance,
       isSpotQRBill: true,
     });
@@ -850,6 +920,8 @@ export const AIReceptionistWidget: React.FC = () => {
     const speechSummary =
       result.remainingKhataBalance > 0
         ? `Paid ${result.paidAmount} rupees on spot. Remaining ${result.remainingKhataBalance} rupees added to your Khata with unique QR. Completed bill saved to ${shop.name} sales report.`
+        : result.cashChange > 0
+        ? `Received ${cashTendered} rupees cash for ${activeDraft.total} rupees bill. Returned ${result.cashChange} rupees change. Completed bill saved to ${shop.name} sales report.`
         : `Paid ${result.paidAmount} rupees in full. Completed bill #${result.invoice.invoiceNumber} saved to ${shop.name} sales report.`;
 
     setMessages((prev) => [
@@ -1514,6 +1586,101 @@ export const AIReceptionistWidget: React.FC = () => {
                       <p className="whitespace-pre-line">{msg.text}</p>
                     </div>
                     <span className="text-[9px] text-slate-500 mt-0.5 px-1">{msg.time}</span>
+
+                    {msg.availableShopResults && msg.availableShopResults.length > 0 && (
+                      <div className="mt-2 space-y-2 w-full max-w-[95%]">
+                        {msg.availableShopResults.slice(0, 5).map((shopRes) => (
+                          <div
+                            key={shopRes.shop.id}
+                            className="p-2.5 rounded-xl bg-slate-900/95 border border-emerald-500/40 text-[11px] space-y-1.5"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div>
+                                <span className="font-black text-white block">{shopRes.shop.name}</span>
+                                <span className="text-[10px] text-slate-400">
+                                  {shopRes.shop.locality} • {shopRes.distanceKm} km • ★ {shopRes.shop.rating} •{' '}
+                                  {shopRes.deliveryAvailable ? 'Delivery + Pickup' : 'Pickup Only'}
+                                </span>
+                              </div>
+                              <span className="font-black text-emerald-400 text-xs shrink-0">
+                                ₹{shopRes.totalBasketPrice}
+                              </span>
+                            </div>
+
+                            <div className="space-y-0.5 text-[10px] text-slate-300 bg-slate-950/70 p-2 rounded-lg border border-slate-800">
+                              {shopRes.availableItems.map((it, i) => (
+                                <div key={i} className="flex justify-between gap-2">
+                                  <span>
+                                    ✓ {it.product.productName} ({it.requestedQuantity} {it.product.unit} × ₹
+                                    {it.unitPrice})
+                                  </span>
+                                  <span className="text-emerald-300 font-bold shrink-0">
+                                    Stock: {it.availableQuantity} {it.product.unit}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+
+                            <div className="flex items-center gap-1.5 pt-0.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const nextDraft = {
+                                    ...unifiedVoiceEngine.createEmptyDraft(shopRes.shop, 'mode_b', draft.deliveryAddress),
+                                    items: shopRes.availableItems.map((it) => ({
+                                      productId: it.product.id,
+                                      productName: it.product.productName,
+                                      quantity: it.requestedQuantity,
+                                      unit: it.product.unit,
+                                      unitPrice: it.unitPrice,
+                                      totalPrice: it.itemTotal,
+                                      availableStock: it.availableQuantity,
+                                      isAvailable: true,
+                                    })),
+                                    subtotal: shopRes.totalBasketPrice,
+                                  };
+                                  const deliveryFee =
+                                    nextDraft.orderType === 'delivery' && shopRes.shop.isDeliveryAvailable
+                                      ? shopRes.shop.deliveryMinOrder && nextDraft.subtotal >= shopRes.shop.deliveryMinOrder
+                                        ? 0
+                                        : shopRes.shop.deliveryFee
+                                      : 0;
+                                  const finalizedDraft = {
+                                    ...nextDraft,
+                                    deliveryFee,
+                                    total: nextDraft.subtotal + deliveryFee,
+                                  };
+                                  setSelectedShopId(shopRes.shop.id);
+                                  setSelectedShopExplicitly(true);
+                                  setDraft(finalizedDraft);
+                                  setConfirmedResult(null);
+                                  setBillAccepted(false);
+                                  setSessionStatus('draft_ready');
+                                }}
+                                className="flex-1 py-1.5 px-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-[10px] transition"
+                              >
+                                Select &amp; Add to Bill
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const itemsSummary = shopRes.availableItems
+                                    .map((it) => `${it.requestedQuantity} ${it.product.unit} ${it.product.productName}`)
+                                    .join(', ');
+                                  handleUnifiedSubmission(
+                                    `I want to book ${itemsSummary} from ${shopRes.shop.name}`,
+                                    false
+                                  );
+                                }}
+                                className="py-1.5 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-emerald-500/40 font-bold text-[10px] transition"
+                              >
+                                Book + QR Bill
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
 
                     {msg.suggestedActions && (
                       <div className="mt-1.5 flex flex-wrap gap-1.5 max-w-[95%]">

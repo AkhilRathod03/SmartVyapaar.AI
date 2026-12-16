@@ -95,7 +95,7 @@ class StorageService {
       if (ordersData && ordersData.includes('LS-1024')) {
         localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(INITIAL_ORDERS));
       }
-    } catch {}
+    } catch { }
 
     // Auto-migrate from old Vijayawada data to Hyderabad Lingampally & BHEL
     try {
@@ -110,7 +110,7 @@ class StorageService {
           landmark: 'Near Rythu Bazaar, Lingampally',
         }));
       }
-    } catch {}
+    } catch { }
 
     // Ensure any newly seeded shops & inventory items (e.g., Sri Vasavi Kirana) are merged cleanly
     try {
@@ -127,7 +127,7 @@ class StorageService {
       if (missingInv.length > 0) {
         localStorage.setItem(STORAGE_KEYS.INVENTORY, JSON.stringify([...existingInv, ...missingInv]));
       }
-    } catch {}
+    } catch { }
   }
 
   public subscribe(listener: () => void) {
@@ -1353,7 +1353,7 @@ class StorageService {
         const next = [key, ...keys].slice(0, 120);
         localStorage.setItem(STORAGE_KEYS.IDEMPOTENCY_KEYS, JSON.stringify(next));
       }
-    } catch {}
+    } catch { }
 
     // Ensure any newly seeded shops & inventory items (e.g., Sri Vasavi Kirana) are merged cleanly
     try {
@@ -1370,7 +1370,7 @@ class StorageService {
       if (missingInv.length > 0) {
         localStorage.setItem(STORAGE_KEYS.INVENTORY, JSON.stringify([...existingInv, ...missingInv]));
       }
-    } catch {}
+    } catch { }
   }
 
   private appendInventoryHistory(records: InventoryTransactionRecord[]) {
@@ -1381,7 +1381,7 @@ class StorageService {
         STORAGE_KEYS.INVENTORY_HISTORY,
         JSON.stringify([...records, ...existing].slice(0, 200))
       );
-    } catch {}
+    } catch { }
 
     // Ensure any newly seeded shops & inventory items (e.g., Sri Vasavi Kirana) are merged cleanly
     try {
@@ -1398,7 +1398,7 @@ class StorageService {
       if (missingInv.length > 0) {
         localStorage.setItem(STORAGE_KEYS.INVENTORY, JSON.stringify([...existingInv, ...missingInv]));
       }
-    } catch {}
+    } catch { }
   }
 
   private deductShopInventoryAtomic(
@@ -1690,6 +1690,8 @@ class StorageService {
   public async finalizeSpotBillWithPartialAndKhata(params: {
     draft: UnifiedDraftBill;
     paidNowAmount: number;
+    cashTendered?: number;
+    existingOrderId?: string;
     paymentMethod: 'cash' | 'upi' | 'qr' | 'online';
     idempotencyKey?: string;
   }): Promise<{
@@ -1701,9 +1703,10 @@ class StorageService {
     khataQrDataUrl?: string;
     khataQrReference?: string;
     paidAmount: number;
+    cashChange: number;
     remainingKhataBalance: number;
   }> {
-    const { draft, paidNowAmount, paymentMethod, idempotencyKey } = params;
+    const { draft, paidNowAmount, cashTendered, existingOrderId, paymentMethod, idempotencyKey } = params;
 
     if (idempotencyKey && this.isIdempotencyKeyProcessed(idempotencyKey)) {
       const existingOrder = this.getOrders().find((o) => o.idempotencyKey === idempotencyKey);
@@ -1719,6 +1722,7 @@ class StorageService {
           khataQrDataUrl: existingOrder.khataQrDataUrl,
           khataQrReference: existingOrder.khataQrReference,
           paidAmount: existingOrder.paidAmount ?? existingOrder.total,
+          cashChange: 0,
           remainingKhataBalance: existingOrder.remainingKhataBalance || 0,
         };
       }
@@ -1726,12 +1730,18 @@ class StorageService {
 
     const shop = this.getShopById(draft.shopId) || this.getShops()[0];
     const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    const orderNumber = `IMP-${Math.floor(100 + Math.random() * 900)}`;
-    const invoiceNumber = `INV-IMP-${Math.floor(1000 + Math.random() * 9000)}`;
-    const orderId = `ord-${Date.now()}`;
+    const existingBookedOrder = existingOrderId
+      ? this.getOrders().find((o) => o.id === existingOrderId)
+      : undefined;
+    const orderNumber = existingBookedOrder?.orderNumber || `IMP-${Math.floor(100 + Math.random() * 900)}`;
+    const invoiceNumber =
+      existingBookedOrder?.invoiceNumber || `INV-IMP-${Math.floor(1000 + Math.random() * 9000)}`;
+    const orderId = existingBookedOrder?.id || `ord-${Date.now()}`;
 
     const total = Math.max(0, draft.total);
+    const rawTendered = cashTendered !== undefined ? Math.max(0, Math.round(cashTendered)) : Math.max(0, Math.round(paidNowAmount));
     const paidAmount = Math.min(total, Math.max(0, Math.round(paidNowAmount)));
+    const cashChange = paymentMethod === 'cash' && rawTendered > total ? rawTendered - total : 0;
     const remainingKhataBalance = Math.max(0, total - paidAmount);
 
     // Generate Scannable Order Bill QR (scans open /order-status/:orderId with full payment & khata breakdown)
@@ -1854,7 +1864,9 @@ class StorageService {
       estimatedTime:
         remainingKhataBalance > 0
           ? `Paid ₹${paidAmount} • ₹${remainingKhataBalance} added to Khata`
-          : `Paid Full ₹${paidAmount} on Spot ✅`,
+          : cashChange > 0
+            ? `Paid Full ₹${paidAmount} Cash (Change Returned: ₹${cashChange}) ✅`
+            : `Paid Full ₹${paidAmount} on Spot ✅`,
       notes: 'Spot QR Bill Confirmed via IMPULX AI',
       orderSource: 'IMPULX AI Voice/Text',
       paymentMethod,
@@ -1904,15 +1916,19 @@ class StorageService {
       mode: draft.mode === 'mode_a' ? 'mode_a_in_shop' : 'mode_b_home_order',
     };
 
-    // 1. Save Completed Order
+    // 1. Save or Update Completed Order
     const allOrders = this.getOrders();
-    allOrders.unshift(completedOrder);
-    localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(allOrders));
+    const updatedOrders = existingBookedOrder
+      ? allOrders.map((o) => (o.id === existingBookedOrder.id ? completedOrder : o))
+      : [completedOrder, ...allOrders];
+    localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(updatedOrders));
 
-    // 2. Save Invoice
+    // 2. Save or Update Invoice
     const allInvoices = this.getInvoices();
-    allInvoices.unshift(invoice);
-    localStorage.setItem(STORAGE_KEYS.INVOICES, JSON.stringify(allInvoices));
+    const updatedInvoices = existingBookedOrder
+      ? allInvoices.map((inv) => (inv.orderId === existingBookedOrder.id ? invoice : inv))
+      : [invoice, ...allInvoices];
+    localStorage.setItem(STORAGE_KEYS.INVOICES, JSON.stringify(updatedInvoices));
 
     // 3. Save Completed Bill Transaction directly to Shopkeeper Sales Ledger & Sales PDF
     this.addTransaction({
@@ -1933,8 +1949,10 @@ class StorageService {
       idempotencyKey,
     });
 
-    // 4. Deduct shop inventory atomically once
-    this.deductShopInventoryAtomic(shop.id, draft.items, orderId, 'sale_deduction');
+    // 4. Deduct shop inventory atomically once (skip if already reserved by direct booking)
+    if (!existingBookedOrder) {
+      this.deductShopInventoryAtomic(shop.id, draft.items, orderId, 'sale_deduction');
+    }
     this.recordIdempotencyKey(idempotencyKey);
 
     // 5. Notify Customer (Text + Voice)
@@ -1992,8 +2010,177 @@ class StorageService {
       khataQrDataUrl,
       khataQrReference,
       paidAmount,
+      cashChange,
       remainingKhataBalance,
     };
+  }
+
+  /**
+   * Direct IMPULX Hold & Speak Booking:
+   * Books the requested items directly at the ordered shop (status: request_sent)
+   * AND immediately generates the scannable Verified Order QR Bill + Payment QR + Invoice.
+   */
+  public async createDirectVoiceBookingWithQR(
+    draft: UnifiedDraftBill,
+    idempotencyKey?: string
+  ): Promise<{
+    order: Order;
+    invoice: InvoiceRecord;
+    orderQrDataUrl: string;
+    spotPayQrDataUrl: string;
+  }> {
+    if (idempotencyKey && this.isIdempotencyKeyProcessed(idempotencyKey)) {
+      const existingOrder = this.getOrders().find((o) => o.idempotencyKey === idempotencyKey);
+      const existingInvoice = this.getInvoices().find(
+        (inv) => existingOrder && inv.orderId === existingOrder.id
+      );
+      if (existingOrder && existingInvoice) {
+        return {
+          order: existingOrder,
+          invoice: existingInvoice,
+          orderQrDataUrl: existingOrder.qrCodeDataUrl || '',
+          spotPayQrDataUrl: existingOrder.qrCodeDataUrl || '',
+        };
+      }
+    }
+
+    const shop = this.getShopById(draft.shopId) || this.getShops()[0];
+    const orderType: 'delivery' | 'pickup' =
+      draft.orderType === 'delivery' && shop.isDeliveryAvailable ? 'delivery' : 'pickup';
+
+    const deliveryFee =
+      orderType === 'delivery' && draft.subtotal > 0
+        ? shop.deliveryMinOrder && draft.subtotal >= shop.deliveryMinOrder
+          ? 0
+          : shop.deliveryFee
+        : 0;
+
+    const total = Math.max(0, draft.subtotal - (draft.discount || 0) + (draft.tax || 0) + deliveryFee);
+    const orderNumber = `IMP-${Math.floor(100 + Math.random() * 900)}`;
+    const invoiceNumber = `INV-IMP-${Math.floor(1000 + Math.random() * 9000)}`;
+    const orderId = `ord-${Date.now()}`;
+    const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+    const { dataUrl: orderQrDataUrl } = await qrService.generateOrderQR(orderId);
+    const { dataUrl: spotPayQrDataUrl } = await qrService.generateBillPaymentQR({
+      shopName: shop.name,
+      phone: shop.phone,
+      amount: total,
+      billNumber: invoiceNumber,
+    });
+
+    const orderItems = draft.items.map((it) => ({
+      productName: it.productName,
+      quantity: it.quantity,
+      unitPrice: it.unitPrice,
+      totalPrice: it.totalPrice,
+      isAvailable: true,
+      unit: it.unit,
+    }));
+
+    const newOrder: Order = {
+      id: orderId,
+      orderNumber,
+      invoiceNumber,
+      shopId: shop.id,
+      shopName: shop.name,
+      customerName: draft.customerName || 'Akhil Kumar',
+      customerPhone: draft.customerPhone || '+91 98765 43210',
+      deliveryAddress: orderType === 'delivery' ? draft.deliveryAddress : shop.address,
+      orderType,
+      items: orderItems,
+      subtotal: draft.subtotal,
+      deliveryFee,
+      discount: draft.discount || 0,
+      tax: draft.tax || 0,
+      total,
+      status: 'request_sent',
+      createdAt: `Today, ${nowTime}`,
+      estimatedTime:
+        orderType === 'delivery'
+          ? '15-25 mins (Booked via IMPULX)'
+          : 'Ready for pickup after store confirmation',
+      notes: 'Booked directly via IMPULX Hold & Speak button',
+      orderSource: 'IMPULX AI Voice/Text',
+      deliveryInstructions: draft.deliveryInstructions || '',
+      paymentMethod: draft.paymentMethod || 'upi',
+      paymentStatus: 'payment_initiated',
+      qrReference: `IMPULX-${invoiceNumber}`,
+      qrCodeDataUrl: orderQrDataUrl,
+      idempotencyKey,
+      statusHistory: [
+        {
+          status: 'request_sent',
+          timestamp: nowTime,
+          note: `Booked directly via IMPULX button (${invoiceNumber})`,
+        },
+      ],
+    };
+
+    const invoice: InvoiceRecord = {
+      id: `inv-${Date.now()}`,
+      invoiceNumber,
+      orderId,
+      shopId: shop.id,
+      shopName: shop.name,
+      customerName: newOrder.customerName,
+      customerPhone: newOrder.customerPhone,
+      items: orderItems,
+      subtotal: draft.subtotal,
+      discount: draft.discount || 0,
+      tax: draft.tax || 0,
+      deliveryFee,
+      total,
+      paidAmount: 0,
+      remainingKhataBalance: 0,
+      orderQrDataUrl,
+      paymentMethod: draft.paymentMethod || 'upi',
+      paymentStatus: 'payment_initiated',
+      issuedAt: new Date().toLocaleString(),
+      mode: 'mode_b_home_order',
+    };
+
+    const allOrders = this.getOrders();
+    allOrders.unshift(newOrder);
+    localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(allOrders));
+
+    const allInvoices = this.getInvoices();
+    allInvoices.unshift(invoice);
+    localStorage.setItem(STORAGE_KEYS.INVOICES, JSON.stringify(allInvoices));
+
+    this.deductShopInventoryAtomic(shop.id, draft.items, orderId, 'order_reservation');
+    if (idempotencyKey) {
+      this.recordIdempotencyKey(idempotencyKey);
+    }
+
+    const notif: CustomerNotification = {
+      id: `notif-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      orderId,
+      orderNumber,
+      shopId: shop.id,
+      shopName: shop.name,
+      customerName: newOrder.customerName,
+      customerPhone: newOrder.customerPhone,
+      type: 'general',
+      title: `Booked Order #${orderNumber} (${invoiceNumber})`,
+      messageEn: `Your items are booked from ${shop.name}. Total QR Bill: ₹${total}.`,
+      messageTe: `${shop.name} నుండి మీ సరుకులు బుక్ చేయబడ్డాయి. మొత్తం QR బిల్లు: ₹${total}.`,
+      messageHi: `${shop.name} से आपका सामान बुक हो गया है। कुल QR बिल: ₹${total}।`,
+      voiceTextEn: `Your items are booked from ${shop.name}. Total bill is ${total} rupees.`,
+      voiceTextTe: `${shop.name} నుండి మీ సరుకులు బుక్ చేయబడ్డాయి.`,
+      voiceTextHi: `${shop.name} से आपका सामान बुक हो गया है।`,
+      timestamp: nowTime,
+      isRead: false,
+      verifiedByVoice: true,
+    };
+    const existingNotifs = this.getCustomerNotifications();
+    localStorage.setItem(
+      STORAGE_KEYS.CUSTOMER_NOTIFICATIONS,
+      JSON.stringify([notif, ...existingNotifs].slice(0, 35))
+    );
+
+    this.notify();
+    return { order: newOrder, invoice, orderQrDataUrl, spotPayQrDataUrl };
   }
 
   // SHARED LIVE SHOP BASKET SYNC (ShopDetailPage <-> 24/7 IMPULX AI)

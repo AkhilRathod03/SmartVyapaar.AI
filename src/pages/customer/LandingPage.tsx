@@ -11,9 +11,18 @@ import {
   PhoneCall,
   Users,
   Package,
+  X,
+  QrCode,
 } from 'lucide-react';
 import { VoiceInputModal } from '../../components/common/VoiceInputModal';
+import {
+  UnifiedDraftBillCard,
+  SpotBillConfirmationResult,
+} from '../../components/common/UnifiedDraftBillCard';
 import { storage } from '../../services/storageService';
+import { aiService } from '../../services/aiService';
+import { unifiedVoiceEngine } from '../../services/unifiedVoiceEngine';
+import { Shop, UnifiedDraftBill } from '../../types';
 import { useLanguage } from '../../context/LanguageContext';
 
 export const LandingPage: React.FC = () => {
@@ -21,6 +30,14 @@ export const LandingPage: React.FC = () => {
   const [isHoldingSpeak, setIsHoldingSpeak] = useState(false);
   const [holdTranscript, setHoldTranscript] = useState('');
   const [holdHint, setHoldHint] = useState<string | null>(null);
+  const [impulxBookedModal, setImpulxBookedModal] = useState<{
+    shop: Shop;
+    draft: UnifiedDraftBill;
+    bookedOrderId: string;
+    confirmedResult: SpotBillConfirmationResult | null;
+    billAccepted: boolean;
+    isSubmitting: boolean;
+  } | null>(null);
 
   const navigate = useNavigate();
   const { t, language } = useLanguage();
@@ -117,6 +134,87 @@ export const LandingPage: React.FC = () => {
     }
   };
 
+  const handleImpulxVoiceQuery = async (spoken: string) => {
+    const trimmed = spoken.trim();
+    if (!trimmed) return;
+
+    // Check if customer asked to book/order items from a specific shop via the IMPULX Hold & Speak button
+    const hasBookingIntent = /\b(?:book|booking|reserve|order|buy)\b/i.test(trimmed);
+    const { shopQuery, matchedShops } = aiService.extractShopFromQuery(trimmed);
+    const resolved = unifiedVoiceEngine.resolveShopFromText(trimmed);
+    const targetShop = resolved.exactShop || (matchedShops.length === 1 ? matchedShops[0] : null);
+    const parsedItems = aiService.parseCustomerRequest(trimmed);
+
+    if (hasBookingIntent && targetShop && parsedItems.length > 0) {
+      const searchRes = aiService.searchAndRankShops(parsedItems, {
+        shopQuery: shopQuery || targetShop.name,
+      });
+      const shopMatch = searchRes.completeMatches[0] || searchRes.partialMatches[0];
+
+      if (shopMatch && shopMatch.availableItems.length > 0) {
+        const baseDraft = unifiedVoiceEngine.createEmptyDraft(shopMatch.shop, 'mode_b');
+        const draftItems = shopMatch.availableItems.map((it) => ({
+          productId: it.product.id,
+          productName: it.product.productName,
+          quantity: Math.min(it.requestedQuantity, Math.max(1, it.availableQuantity)),
+          unit: it.product.unit,
+          unitPrice: it.unitPrice,
+          totalPrice: it.unitPrice * Math.min(it.requestedQuantity, Math.max(1, it.availableQuantity)),
+          availableStock: it.availableQuantity,
+          isAvailable: true,
+        }));
+        const subtotal = draftItems.reduce((sum, i) => sum + i.totalPrice, 0);
+        const orderType: 'delivery' | 'pickup' = shopMatch.shop.isDeliveryAvailable ? 'delivery' : 'pickup';
+        const deliveryFee =
+          orderType === 'delivery' && subtotal > 0
+            ? shopMatch.shop.deliveryMinOrder && subtotal >= shopMatch.shop.deliveryMinOrder
+              ? 0
+              : shopMatch.shop.deliveryFee
+            : 0;
+        const draft: UnifiedDraftBill = {
+          ...baseDraft,
+          orderType,
+          items: draftItems,
+          missingItems: shopMatch.missingItems.map((m) => m.canonicalName),
+          subtotal,
+          deliveryFee,
+          total: subtotal + deliveryFee,
+          status: 'confirmed',
+        };
+
+        const booked = await storage.createDirectVoiceBookingWithQR(draft);
+        setImpulxBookedModal({
+          shop: shopMatch.shop,
+          draft,
+          bookedOrderId: booked.order.id,
+          billAccepted: false,
+          isSubmitting: false,
+          confirmedResult: {
+            mode: 'mode_b',
+            order: booked.order,
+            invoice: booked.invoice,
+            orderQrDataUrl: booked.orderQrDataUrl,
+            spotPayQrDataUrl: booked.spotPayQrDataUrl,
+            isDirectBookingWithQR: true,
+          },
+        });
+
+        if ('speechSynthesis' in window) {
+          try {
+            window.speechSynthesis.cancel();
+            const msg = `Booked ${draftItems.map((i) => `${i.quantity} ${i.unit} ${i.productName}`).join(', ')} from ${shopMatch.shop.name}. Total bill ${booked.order.total} rupees. Your QR bill is ready.`;
+            const u = new SpeechSynthesisUtterance(msg);
+            u.lang = language === 'te' ? 'te-IN' : language === 'hi' ? 'hi-IN' : 'en-IN';
+            window.speechSynthesis.speak(u);
+          } catch {}
+        }
+        return;
+      }
+    }
+
+    navigate(`/search?q=${encodeURIComponent(trimmed)}`);
+  };
+
   const handleHoldEnd = () => {
     if (!isHoldingRef.current) return;
     isHoldingRef.current = false;
@@ -128,7 +226,7 @@ export const LandingPage: React.FC = () => {
     releaseTimerRef.current = setTimeout(() => {
       const spoken = holdTranscriptRef.current.trim();
       if (spoken.length >= 2) {
-        navigate(`/search?q=${encodeURIComponent(spoken)}`);
+        void handleImpulxVoiceQuery(spoken);
       } else if (heldDuration < 320) {
         setIsVoiceOpen(true);
       } else {
@@ -588,9 +686,120 @@ export const LandingPage: React.FC = () => {
         isOpen={isVoiceOpen}
         onClose={() => setIsVoiceOpen(false)}
         onSelectVoiceQuery={(text) => {
-          navigate(`/search?q=${encodeURIComponent(text)}`);
+          void handleImpulxVoiceQuery(text);
         }}
       />
+
+      {/* IMPULX Direct Voice Booking & QR Bill Modal */}
+      {impulxBookedModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-slate-950 rounded-3xl border border-emerald-500/50 max-w-md w-full shadow-2xl overflow-hidden my-auto">
+            <div className="px-4 py-3 bg-gradient-to-r from-emerald-950 via-slate-900 to-blue-950 border-b border-slate-800 flex items-center justify-between">
+              <div className="flex items-center gap-2 text-white">
+                <QrCode className="w-4 h-4 text-emerald-400" />
+                <span className="text-xs font-black uppercase tracking-wide">
+                  IMPULX Direct Booking &amp; QR Bill
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setImpulxBookedModal(null)}
+                className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
+                aria-label="Close booked QR bill"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3 max-h-[82vh] overflow-y-auto">
+              <UnifiedDraftBillCard
+                draft={impulxBookedModal.draft}
+                shop={impulxBookedModal.shop}
+                billAccepted={impulxBookedModal.billAccepted}
+                confirmedResult={impulxBookedModal.confirmedResult}
+                isSubmitting={impulxBookedModal.isSubmitting}
+                onChangeCustomer={(customerId, customerName, customerPhone) =>
+                  setImpulxBookedModal((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          draft: { ...prev.draft, customerId, customerName, customerPhone },
+                        }
+                      : prev
+                  )
+                }
+                onUpdateQuantity={() => {}}
+                onRemoveItem={() => {}}
+                onChangeOrderType={() => {}}
+                onChangeAddress={() => {}}
+                onChangeInstructions={() => {}}
+                onChangePaymentMethod={(pm) =>
+                  setImpulxBookedModal((prev) =>
+                    prev ? { ...prev, draft: { ...prev.draft, paymentMethod: pm } } : prev
+                  )
+                }
+                onAcceptTotalBill={() =>
+                  setImpulxBookedModal((prev) =>
+                    prev ? { ...prev, billAccepted: true, confirmedResult: null } : prev
+                  )
+                }
+                onFinalizeSpotQRBill={async (paidNowAmount, cashTendered) => {
+                  if (!impulxBookedModal || impulxBookedModal.isSubmitting) return;
+                  setImpulxBookedModal((prev) => (prev ? { ...prev, isSubmitting: true } : prev));
+                  const res = await storage.finalizeSpotBillWithPartialAndKhata({
+                    draft: impulxBookedModal.draft,
+                    paidNowAmount,
+                    cashTendered,
+                    existingOrderId: impulxBookedModal.bookedOrderId,
+                    paymentMethod: impulxBookedModal.draft.paymentMethod || 'upi',
+                  });
+                  setImpulxBookedModal((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          isSubmitting: false,
+                          billAccepted: false,
+                          confirmedResult: {
+                            mode: 'mode_b',
+                            order: res.order,
+                            invoice: res.invoice,
+                            orderQrDataUrl: res.orderQrDataUrl,
+                            khataQrDataUrl: res.khataQrDataUrl,
+                            khataQrReference: res.khataQrReference,
+                            paidAmount: res.paidAmount,
+                            cashChange: res.cashChange,
+                            remainingKhataBalance: res.remainingKhataBalance,
+                            isSpotQRBill: true,
+                          },
+                        }
+                      : prev
+                  );
+                }}
+                onCancelOrder={() => setImpulxBookedModal(null)}
+                onNavigateTrack={(orderId) => {
+                  setImpulxBookedModal(null);
+                  navigate(`/order-status/${orderId}`);
+                }}
+                onStartNewOrder={() => setImpulxBookedModal(null)}
+              />
+
+              {impulxBookedModal.confirmedResult?.isDirectBookingWithQR && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setImpulxBookedModal((prev) =>
+                      prev ? { ...prev, confirmedResult: null, billAccepted: true } : prev
+                    )
+                  }
+                  className="w-full py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-emerald-500/40 font-bold text-xs transition"
+                >
+                  Scan &amp; Pay Partial / Cash Change / Add Remaining to Khata (QR)
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

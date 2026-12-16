@@ -30,11 +30,14 @@ export interface SpotBillConfirmationResult {
   order: Order;
   invoice?: InvoiceRecord;
   orderQrDataUrl?: string;
+  spotPayQrDataUrl?: string;
   khataQrDataUrl?: string;
   khataQrReference?: string;
   paidAmount?: number;
+  cashChange?: number;
   remainingKhataBalance?: number;
   isSpotQRBill?: boolean;
+  isDirectBookingWithQR?: boolean;
 }
 
 interface UnifiedDraftBillCardProps {
@@ -52,7 +55,7 @@ interface UnifiedDraftBillCardProps {
   onChangeInstructions: (instructions: string) => void;
   onChangePaymentMethod: (method: 'cash' | 'upi' | 'qr' | 'online') => void;
   onChangeDiscount?: (discount: number) => void;
-  onFinalizeSpotQRBill: (paidNowAmount: number) => void;
+  onFinalizeSpotQRBill: (paidNowAmount: number, cashTendered?: number) => void;
   onConfirmHomeOrder?: (paymentVerifiedOnline: boolean) => void;
   onCancelOrder: () => void;
   isSubmitting?: boolean;
@@ -85,34 +88,29 @@ export const UnifiedDraftBillCard: React.FC<UnifiedDraftBillCardProps> = ({
   onStartNewOrder,
 }) => {
   const [isEditMode, setIsEditMode] = useState(false);
-  const [spotPayMode, setSpotPayMode] = useState<'full' | 'partial' | 'khata'>('full');
-  const [partialAmountInput, setPartialAmountInput] = useState<string>('');
+  const [receivedAmountInput, setReceivedAmountInput] = useState<string>('');
   const [spotQrDataUrl, setSpotQrDataUrl] = useState<string>('');
   const [shareCopied, setShareCopied] = useState(false);
   const customers: Customer[] = storage.getCustomers();
 
   useEffect(() => {
     if (spokenPaidPreset !== undefined && spokenPaidPreset !== null) {
-      if (spokenPaidPreset <= 0) {
-        setSpotPayMode('khata');
-        setPartialAmountInput('0');
-      } else if (spokenPaidPreset < draft.total) {
-        setSpotPayMode('partial');
-        setPartialAmountInput(String(spokenPaidPreset));
-      } else {
-        setSpotPayMode('full');
-      }
+      setReceivedAmountInput(String(Math.max(0, spokenPaidPreset)));
+    } else if (billAccepted && receivedAmountInput === '') {
+      setReceivedAmountInput(String(draft.total));
     }
-  }, [spokenPaidPreset, draft.total]);
+  }, [spokenPaidPreset, billAccepted, draft.total]);
 
-  const effectivePaidNow =
-    spotPayMode === 'full'
+  const parsedReceived =
+    receivedAmountInput.trim() === ''
       ? draft.total
-      : spotPayMode === 'khata'
-      ? 0
-      : Math.min(draft.total, Math.max(0, Number(partialAmountInput) || 0));
-
+      : Math.max(0, Number(receivedAmountInput) || 0);
+  const effectivePaidNow = Math.min(draft.total, parsedReceived);
   const effectiveRemainingKhata = Math.max(0, draft.total - effectivePaidNow);
+  const cashChangeToReturn =
+    draft.paymentMethod === 'cash' && parsedReceived > draft.total
+      ? parsedReceived - draft.total
+      : 0;
 
   useEffect(() => {
     if (!billAccepted || draft.total <= 0) return;
@@ -134,11 +132,14 @@ export const UnifiedDraftBillCard: React.FC<UnifiedDraftBillCardProps> = ({
       invoice,
       mode,
       orderQrDataUrl,
+      spotPayQrDataUrl,
       khataQrDataUrl,
       khataQrReference,
       paidAmount,
+      cashChange,
       remainingKhataBalance,
       isSpotQRBill,
+      isDirectBookingWithQR,
     } = confirmedResult;
 
     const actualPaid = paidAmount !== undefined ? paidAmount : order.paidAmount ?? order.total;
@@ -178,7 +179,9 @@ export const UnifiedDraftBillCard: React.FC<UnifiedDraftBillCardProps> = ({
             </div>
             <div>
               <h4 className="text-xs font-black tracking-wide uppercase text-emerald-300">
-                {isSpotQRBill
+                {isDirectBookingWithQR
+                  ? 'Order Booked & QR Bill Ready'
+                  : isSpotQRBill
                   ? 'Completed Bill Saved to Shopkeeper Sales'
                   : mode === 'mode_a'
                   ? 'Bill Generated & Sale Saved'
@@ -206,6 +209,12 @@ export const UnifiedDraftBillCard: React.FC<UnifiedDraftBillCardProps> = ({
             <span>Amount Paid on Spot:</span>
             <span className="font-black text-emerald-400">₹{actualPaid}</span>
           </div>
+          {cashChange !== undefined && cashChange > 0 && (
+            <div className="flex justify-between text-amber-300 font-black">
+              <span>Cash Change Returned:</span>
+              <span>₹{cashChange}</span>
+            </div>
+          )}
           {actualRemaining > 0 && (
             <div className="flex justify-between pt-1 border-t border-slate-800 text-purple-300 font-black">
               <span>Remaining Balance → Khata:</span>
@@ -227,11 +236,32 @@ export const UnifiedDraftBillCard: React.FC<UnifiedDraftBillCardProps> = ({
                 Verified Order Bill QR
               </span>
               <p className="text-slate-600 leading-snug">
-                Scan anytime to inspect itemized bill & confirm <strong>₹{actualPaid}</strong> paid.
+                {isDirectBookingWithQR
+                  ? `Booked at ${order.shopName}. Scan anytime to view itemized QR bill (₹${order.total}).`
+                  : `Scan anytime to inspect itemized bill & confirm ₹${actualPaid} paid.`}
               </p>
               <span className="text-[10px] font-bold text-slate-400 block">
                 Ref: {order.qrReference || order.orderNumber}
               </span>
+            </div>
+          </div>
+        )}
+
+        {/* Direct Booking UPI Scan-to-Pay QR */}
+        {isDirectBookingWithQR && spotPayQrDataUrl && (
+          <div className="p-2.5 rounded-xl bg-slate-900/90 border border-emerald-500/40 text-white flex items-center gap-3">
+            <img
+              src={spotPayQrDataUrl}
+              alt="Store UPI Payment QR"
+              className="w-20 h-20 rounded-lg border border-slate-700 bg-white p-0.5 shrink-0"
+            />
+            <div className="text-[11px] space-y-0.5">
+              <span className="font-black text-emerald-300 uppercase block">
+                Scan QR to Pay Store (₹{order.total})
+              </span>
+              <p className="text-slate-300 leading-snug">
+                Scan to pay full or partial amount at <strong>{order.shopName}</strong>.
+              </p>
             </div>
           </div>
         )}
@@ -376,77 +406,76 @@ export const UnifiedDraftBillCard: React.FC<UnifiedDraftBillCardProps> = ({
             </div>
           )}
 
-          {/* Spot Payment Mode Selector: Full / Partial / Full Khata */}
-          <div className="space-y-1.5">
-            <span className="text-[10px] font-bold text-slate-400 uppercase block">
-              Select Spot Payment Amount (Total Bill: ₹{draft.total}):
-            </span>
-            <div className="grid grid-cols-3 gap-1.5">
-              <button
-                type="button"
-                onClick={() => setSpotPayMode('full')}
-                className={`py-2 px-2 rounded-xl font-black text-[11px] border transition ${
-                  spotPayMode === 'full'
-                    ? 'bg-emerald-500 text-slate-950 border-emerald-400'
-                    : 'bg-slate-800 text-slate-300 border-slate-700'
-                }`}
-              >
-                Pay Full ₹{draft.total}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setSpotPayMode('partial');
-                  if (!partialAmountInput) {
-                    setPartialAmountInput(String(Math.max(10, Math.floor(draft.total / 2))));
-                  }
-                }}
-                className={`py-2 px-2 rounded-xl font-black text-[11px] border transition ${
-                  spotPayMode === 'partial'
-                    ? 'bg-purple-600 text-white border-purple-400'
-                    : 'bg-slate-800 text-slate-300 border-slate-700'
-                }`}
-              >
-                Pay Partial + Khata
-              </button>
-              <button
-                type="button"
-                onClick={() => setSpotPayMode('khata')}
-                className={`py-2 px-2 rounded-xl font-black text-[11px] border transition ${
-                  spotPayMode === 'khata'
-                    ? 'bg-amber-500 text-slate-950 border-amber-400'
-                    : 'bg-slate-800 text-slate-300 border-slate-700'
-                }`}
-              >
-                ₹0 Now (Khata)
-              </button>
+          {/* Direct Scan QR & Payment Received (Auto Khata Remainder & Cash Change) */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] font-bold text-slate-400 uppercase">
+                Payment Channel (Bill: ₹{draft.total}):
+              </span>
+              <div className="flex gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => onChangePaymentMethod('upi')}
+                  className={`px-2.5 py-1 rounded-lg font-black text-[11px] border transition ${
+                    draft.paymentMethod !== 'cash'
+                      ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+                      : 'bg-slate-800 text-slate-300 border-slate-700'
+                  }`}
+                >
+                  QR / UPI Scan
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangePaymentMethod('cash')}
+                  className={`px-2.5 py-1 rounded-lg font-black text-[11px] border transition ${
+                    draft.paymentMethod === 'cash'
+                      ? 'bg-amber-500 text-slate-950 border-amber-400'
+                      : 'bg-slate-800 text-slate-300 border-slate-700'
+                  }`}
+                >
+                  Cash
+                </button>
+              </div>
             </div>
-          </div>
 
-          {spotPayMode === 'partial' && (
-            <div className="p-2.5 rounded-xl bg-purple-950/60 border border-purple-500/40 space-y-1.5">
-              <label className="text-[11px] font-bold text-purple-200 block">
-                Enter Amount Paying Now on the Spot (₹):
+            <div className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1.5">
+              <label className="text-[11px] font-bold text-slate-200 block">
+                {draft.paymentMethod === 'cash'
+                  ? 'Cash Given by Customer (₹):'
+                  : 'Amount Scanned & Paid on QR (₹):'}
               </label>
               <input
                 type="number"
-                min={1}
-                max={Math.max(1, draft.total - 1)}
-                value={partialAmountInput}
-                onChange={(e) => setPartialAmountInput(e.target.value)}
-                className="w-full px-3 py-1.5 rounded-lg bg-slate-900 border border-purple-400 text-white font-black text-sm focus:outline-none focus:ring-2 focus:ring-purple-400"
+                min={0}
+                value={receivedAmountInput}
+                onChange={(e) => setReceivedAmountInput(e.target.value)}
+                placeholder={String(draft.total)}
+                className="w-full px-3 py-1.5 rounded-lg bg-slate-900 border border-emerald-500/60 text-white font-black text-sm focus:outline-none focus:ring-2 focus:ring-emerald-400"
               />
-              <p className="text-[10px] text-purple-200">
-                Remaining <strong>₹{effectiveRemainingKhata}</strong> will be recorded in Customer Khata with a unique Khata QR code.
-              </p>
+              {effectiveRemainingKhata > 0 ? (
+                <p className="text-[10px] text-purple-300 font-semibold">
+                  Partial payment recorded (₹{effectivePaidNow}). Remaining{' '}
+                  <strong>₹{effectiveRemainingKhata}</strong> will automatically move to{' '}
+                  <strong>{draft.customerName || 'Customer'}&apos;s Khata</strong> with a unique Khata QR code.
+                </p>
+              ) : cashChangeToReturn > 0 ? (
+                <p className="text-[10px] text-amber-300 font-bold">
+                  Cash tendered: ₹{parsedReceived}. Return cash change:{' '}
+                  <strong>₹{cashChangeToReturn}</strong>.
+                </p>
+              ) : (
+                <p className="text-[10px] text-emerald-300 font-semibold">
+                  Customer can scan the QR below to pay full or any partial amount (remainder goes to Khata).
+                </p>
+              )}
             </div>
-          )}
+          </div>
 
           {/* Live Scannable Spot Payment QR Code */}
-          {effectivePaidNow > 0 && spotQrDataUrl && (
+          {spotQrDataUrl && draft.paymentMethod !== 'cash' && (
             <div className="bg-white rounded-2xl p-3 text-slate-900 flex flex-col items-center text-center space-y-1.5">
               <span className="text-[10px] font-black uppercase tracking-wider text-emerald-700">
-                Scan QR to Pay ₹{effectivePaidNow} on the Spot
+                Scan QR to Pay ₹{effectivePaidNow > 0 ? effectivePaidNow : draft.total}
               </span>
               <img
                 src={spotQrDataUrl}
@@ -454,7 +483,7 @@ export const UnifiedDraftBillCard: React.FC<UnifiedDraftBillCardProps> = ({
                 className="w-40 h-40 rounded-xl border border-slate-200 shadow-sm"
               />
               <span className="text-[11px] font-bold text-slate-700">
-                {shop.name} • UPI / Cash Counter
+                {shop.name} • UPI / QR Counter
               </span>
             </div>
           )}
@@ -466,9 +495,15 @@ export const UnifiedDraftBillCard: React.FC<UnifiedDraftBillCardProps> = ({
               <span className="font-bold text-white">₹{draft.total}</span>
             </div>
             <div className="flex justify-between">
-              <span className="text-emerald-300 font-bold">Paying Now on Spot:</span>
+              <span className="text-emerald-300 font-bold">Paid Toward Bill:</span>
               <span className="font-black text-emerald-400">₹{effectivePaidNow}</span>
             </div>
+            {cashChangeToReturn > 0 && (
+              <div className="flex justify-between text-amber-300 font-black">
+                <span>Cash Change to Return:</span>
+                <span>₹{cashChangeToReturn}</span>
+              </div>
+            )}
             {effectiveRemainingKhata > 0 && (
               <div className="flex justify-between text-purple-300 font-bold">
                 <span>Remaining → Khata (+ Unique QR):</span>
@@ -481,16 +516,18 @@ export const UnifiedDraftBillCard: React.FC<UnifiedDraftBillCardProps> = ({
             <button
               type="button"
               disabled={isSubmitting}
-              onClick={() => onFinalizeSpotQRBill(effectivePaidNow)}
+              onClick={() => onFinalizeSpotQRBill(effectivePaidNow, parsedReceived)}
               className="flex-1 py-2.5 px-3 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 disabled:opacity-50 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5 shadow-md transition"
             >
               <CheckCircle2 className="w-4 h-4" />
               <span>
                 {isSubmitting
-                  ? 'Saving Bill & Sales PDF...'
+                  ? 'Saving Bill & QR...'
                   : effectiveRemainingKhata > 0
-                  ? `Confirm Paid ₹${effectivePaidNow} & Send ₹${effectiveRemainingKhata} to Khata`
-                  : `Confirm Paid ₹${effectivePaidNow} & Save Sales Bill`}
+                  ? `Confirm ₹${effectivePaidNow} & Add ₹${effectiveRemainingKhata} to Khata (QR)`
+                  : cashChangeToReturn > 0
+                  ? `Confirm ₹${draft.total} Paid (Change ₹${cashChangeToReturn})`
+                  : `Confirm ₹${effectivePaidNow} Paid & Generate QR Bill`}
               </span>
             </button>
           </div>

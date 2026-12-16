@@ -324,6 +324,19 @@ export const INITIAL_INVENTORY: InventoryItem[] = [
     lastUpdated: 'Yesterday',
     brand: 'Surf Excel',
   },
+  {
+    id: 'inv-1-11',
+    shopId: 'shop-1',
+    productName: 'Sona Masoori Rice (1kg)',
+    category: 'Groceries',
+    price: 70,
+    quantity: 30,
+    unit: 'kg',
+    minStockLevel: 8,
+    status: 'in_stock',
+    lastUpdated: 'Today, 9:00 AM',
+    brand: 'Lalitha Brand',
+  },
 
   // Shop 2: Sai Kirana & General Store (Has Oil, Soap, Tea, Salt, Biscuits - NO Tube Light!)
   {
@@ -403,6 +416,19 @@ export const INITIAL_INVENTORY: InventoryItem[] = [
     status: 'in_stock',
     lastUpdated: 'Today',
     brand: 'Amul',
+  },
+  {
+    id: 'inv-2-7',
+    shopId: 'shop-2',
+    productName: 'Sona Masoori Rice (1kg)',
+    category: 'Groceries',
+    price: 66,
+    quantity: 50,
+    unit: 'kg',
+    minStockLevel: 10,
+    status: 'in_stock',
+    lastUpdated: 'Today, 8:30 AM',
+    brand: 'Lalitha Brand',
   },
 
   // Shop 3: Venkateswara Stores & Electricals (Has Tube Light, Bulb, Soaps, Detergent - NO Oil!)
@@ -538,6 +564,19 @@ export const INITIAL_INVENTORY: InventoryItem[] = [
     lastUpdated: 'Yesterday',
     brand: 'Colgate',
   },
+  {
+    id: 'inv-4-6',
+    shopId: 'shop-4',
+    productName: 'Sona Masoori Rice (1kg)',
+    category: 'Groceries',
+    price: 69,
+    quantity: 25,
+    unit: 'kg',
+    minStockLevel: 5,
+    status: 'in_stock',
+    lastUpdated: 'Today, 10:00 AM',
+    brand: 'Lalitha Brand',
+  },
 
   // Shop 5: Ramesh Kirana (Oil, Rice, Sugar, Soap, Tea)
   {
@@ -591,6 +630,19 @@ export const INITIAL_INVENTORY: InventoryItem[] = [
     status: 'out_of_stock',
     lastUpdated: 'Yesterday',
     brand: 'Philips',
+  },
+  {
+    id: 'inv-5-5',
+    shopId: 'shop-5',
+    productName: 'Sona Masoori Rice (1kg)',
+    category: 'Groceries',
+    price: 67,
+    quantity: 35,
+    unit: 'kg',
+    minStockLevel: 8,
+    status: 'in_stock',
+    lastUpdated: 'Today, 9:45 AM',
+    brand: 'Lalitha Brand',
   },
 
   // Shop 6: Lakshmi Provision Store

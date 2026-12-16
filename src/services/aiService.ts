@@ -201,7 +201,8 @@ class AIService {
     }
 
     const shopQuery = fromMatch[1]
-      .replace(/\b(?:please|thanks|thank you|kavali|chahiye)\b/gi, '')
+      .replace(/\b(?:please|thanks|thank you|kavali|chahiye|right now|today|now)\b/gi, '')
+      .replace(/\s+/g, ' ')
       .trim();
     const cleanQuery = input.slice(0, fromMatch.index).trim();
 
@@ -287,7 +288,7 @@ class AIService {
       .replace(/\b(ten|padi|das)\b/gi, '10');
 
     const cleaned = normalizedWords
-      .replace(/\b(i|naaku|kavali|kavale|ichandi|ivvandi|chupandi|chudali|need|want|to|order|buy|get|find|give|me|add|put|mariyu|inka|aur|konchem|please)\b/gi, ' ')
+      .replace(/\b(i|naaku|kavali|kavale|ichandi|ivvandi|chupandi|chudali|need|want|to|order|book|booking|reserve|buy|get|find|give|me|add|put|which|what|shops?|stores?|are|is|available|availability|for|the|right|now|currently|nearby|mariyu|inka|aur|konchem|please)\b/gi, ' ')
       .replace(/\s+/g, ' ')
       .trim();
 
@@ -344,6 +345,7 @@ class AIService {
 
     let quantity = 1;
     let hasExplicitQty = false;
+    let spokenUnit: string | null = null;
     let productTokens: string[] = [];
 
     // Check if first token or token followed by 'x' or 'kg' is a number
@@ -359,7 +361,12 @@ class AIService {
         'litre', 'litres', 'liter', 'liters', 'ltr', 'ml',
         'bottle', 'bottles', 'bag', 'bags', 'box', 'boxes', 'dozen', 'x', 'times',
       ].includes(token)) {
-        // unit token, ignore in name
+        if (['kg', 'kgs', 'kilo', 'kilos', 'kilogram', 'kilograms'].includes(token)) spokenUnit = 'kg';
+        else if (['litre', 'litres', 'liter', 'liters', 'ltr'].includes(token)) spokenUnit = 'litre';
+        else if (['packet', 'packets', 'pkt', 'pkts'].includes(token)) spokenUnit = 'packet';
+        else if (['piece', 'pieces', 'pcs', 'pc'].includes(token)) spokenUnit = 'piece';
+        else if (['bag', 'bags'].includes(token)) spokenUnit = 'bag';
+        else if (['bottle', 'bottles'].includes(token)) spokenUnit = 'bottle';
         continue;
       } else {
         productTokens.push(token);
@@ -378,7 +385,7 @@ class AIService {
             name: alias.canonical,
             canonicalName: alias.canonical,
             quantity: Math.max(1, quantity),
-            unit: alias.defaultUnit,
+            unit: spokenUnit || alias.defaultUnit,
           };
         }
       }
@@ -466,11 +473,24 @@ class AIService {
       let totalBasketPrice = 0;
 
       for (const req of requestedProducts) {
-        // Find all matching items in shop's inventory, prioritizing 1kg/retail matches if applicable
+        // Find all matching items in shop's inventory, prioritizing matching unit (e.g. 1kg retail)
         const candidates = shopItems.filter((inv) =>
           this.isProductMatching(inv, req.canonicalName)
         );
         const matchedInv =
+          (req.unit
+            ? candidates.find(
+              (inv) =>
+                inv.quantity >= req.quantity &&
+                inv.unit.toLowerCase() === req.unit.toLowerCase()
+            ) ||
+            candidates.find(
+              (inv) =>
+                inv.quantity > 0 &&
+                inv.unit.toLowerCase() === req.unit.toLowerCase()
+            )
+            : undefined) ||
+          candidates.find((inv) => inv.quantity >= req.quantity && inv.unit.toLowerCase() !== 'bag') ||
           candidates.find((inv) => inv.quantity > 0 && inv.unit.toLowerCase() !== 'bag') ||
           candidates.find((inv) => inv.quantity > 0) ||
           candidates[0];
@@ -586,7 +606,7 @@ class AIService {
           // ShopA takes items it has at best price, shopB takes remainder
           const shopAItems: MatchedItem[] = [...shopA.availableItems];
           const shopACanonicals = new Set(shopAItems.map((it) => this.getCanonicalFromItem(it.product)));
-          
+
           const shopBItems: MatchedItem[] = shopB.availableItems.filter(
             (it) => !shopACanonicals.has(this.getCanonicalFromItem(it.product))
           );
@@ -658,8 +678,8 @@ class AIService {
         lower.includes('తెలుగు') || /[\u0C00-\u0C7F]/.test(text)
           ? `మీ దుకాణంలో మొత్తం **${inv.length} రకాల సరుకులు** (${totalUnits} యూనిట్లు) ఉన్నాయి. మొత్తం స్టాక్ విలువ **₹${totalVal.toLocaleString('en-IN')}**.\n${lowStock.length > 0 ? `⚠️ తక్కువగా ఉన్నవి: ${lowStock.map(l => `${l.productName} (${l.quantity} ${l.unit})`).join(', ')}` : '✅ అన్ని సరుకులు తగినంత నిల్వ ఉన్నాయి.'}`
           : /[\u0900-\u097F]/.test(text)
-          ? `आपकी दुकान में कुल **${inv.length} उत्पाद** (${totalUnits} यूनिट्स) हैं। कुल स्टॉक मूल्य **₹${totalVal.toLocaleString('en-IN')}** है।\n${lowStock.length > 0 ? `⚠️ कम स्टॉक: ${lowStock.map(l => `${l.productName} (${l.quantity} ${l.unit})`).join(', ')}` : '✅ सभी सामान पर्याप्त मात्रा में उपलब्ध हैं।'}`
-          : `Your store currently has **${inv.length} SKUs** (${totalUnits} total units) with a total stock valuation of **₹${totalVal.toLocaleString('en-IN')}**.\n${lowStock.length > 0 ? `⚠️ Low stock warnings: ${lowStock.map(l => `${l.productName} (${l.quantity} ${l.unit})`).join(', ')}` : '✅ All inventory items are healthily stocked.'}`;
+            ? `आपकी दुकान में कुल **${inv.length} उत्पाद** (${totalUnits} यूनिट्स) हैं। कुल स्टॉक मूल्य **₹${totalVal.toLocaleString('en-IN')}** है।\n${lowStock.length > 0 ? `⚠️ कम स्टॉक: ${lowStock.map(l => `${l.productName} (${l.quantity} ${l.unit})`).join(', ')}` : '✅ सभी सामान पर्याप्त मात्रा में उपलब्ध हैं।'}`
+            : `Your store currently has **${inv.length} SKUs** (${totalUnits} total units) with a total stock valuation of **₹${totalVal.toLocaleString('en-IN')}**.\n${lowStock.length > 0 ? `⚠️ Low stock warnings: ${lowStock.map(l => `${l.productName} (${l.quantity} ${l.unit})`).join(', ')}` : '✅ All inventory items are healthily stocked.'}`;
 
       return {
         reply,
@@ -680,8 +700,8 @@ class AIService {
           lower.includes('తెలుగు') || /[\u0C00-\u0C7F]/.test(text)
             ? `**${matchedCustomer.name}** ప్రస్తుత బాకీ నిల్వ: **₹${matchedCustomer.khataBalance}** (చివరి సందర్శన: ${matchedCustomer.lastVisit}).`
             : /[\u0900-\u097F]/.test(text)
-            ? `**${matchedCustomer.name}** का कुल बकाया: **₹${matchedCustomer.khataBalance}** (अंतिम विज़िट: ${matchedCustomer.lastVisit})।`
-            : `**${matchedCustomer.name}**'s outstanding Khata balance is **₹${matchedCustomer.khataBalance}** (last visit: ${matchedCustomer.lastVisit}).`;
+              ? `**${matchedCustomer.name}** का कुल बकाया: **₹${matchedCustomer.khataBalance}** (अंतिम विज़िट: ${matchedCustomer.lastVisit})।`
+              : `**${matchedCustomer.name}**'s outstanding Khata balance is **₹${matchedCustomer.khataBalance}** (last visit: ${matchedCustomer.lastVisit}).`;
         return {
           reply,
           actionType: 'general',
@@ -906,8 +926,8 @@ class AIService {
           const reply = isTelugu
             ? `సరుకులు స్టాక్ లో చేర్చడం అర్థమైంది: ${itemsDesc}.`
             : isHindi
-            ? `स्टॉक में सामान जोड़ने की पहचान की गई: ${itemsDesc}।`
-            : `Understood: Adding ${itemsDesc} to store inventory.`;
+              ? `स्टॉक में सामान जोड़ने की पहचान की गई: ${itemsDesc}।`
+              : `Understood: Adding ${itemsDesc} to store inventory.`;
 
           return {
             reply,
@@ -961,33 +981,109 @@ class AIService {
   }
 
   /**
+   * Finds all shops currently open and stocked for a customer's requested items.
+   */
+  public findAvailableShopsForQuery(question: string): {
+    parsed: ParsedProductRequest[];
+    availableShops: ShopSearchResult[];
+    answer: string;
+  } {
+    const parsed = this.parseCustomerRequest(question);
+    if (parsed.length === 0) {
+      return {
+        parsed: [],
+        availableShops: [],
+        answer: 'Please mention the product and quantity you are looking for (for example: "4 kg rice").',
+      };
+    }
+
+    const results = this.searchAndRankShops(parsed);
+    const sufficientShops = results.completeMatches.filter(
+      (r) => r.shop.isOpen && r.availableItems.every((item) => item.isSufficient)
+    );
+    const availableShops =
+      sufficientShops.length > 0 ? sufficientShops : results.completeMatches.filter((r) => r.shop.isOpen);
+
+    if (availableShops.length === 0) {
+      return {
+        parsed,
+        availableShops: [],
+        answer: `Currently no nearby open shops have full stock for ${parsed
+          .map((p) => `${p.quantity} ${p.unit} ${p.canonicalName}`)
+          .join(', ')}.`,
+      };
+    }
+
+    const reqDesc = parsed
+      .map((p) => `${p.quantity} ${p.unit === 'bag' && /kg|kilo/i.test(question) ? 'kg' : p.unit} ${p.canonicalName}`)
+      .join(', ');
+
+    const lines = availableShops.slice(0, 6).map((res, idx) => {
+      const itemDetails = res.availableItems
+        .map(
+          (it) =>
+            `${it.product.productName} — ₹${it.unitPrice}/${it.product.unit} × ${it.requestedQuantity} = ₹${it.itemTotal} (${it.availableQuantity} ${it.product.unit} in stock)`
+        )
+        .join(', ');
+      const modeLabel = res.deliveryAvailable ? 'Delivery + Pickup' : 'Store Pickup';
+      return `${idx + 1}. ${res.shop.name} (${res.shop.locality}, ${res.distanceKm} km, ★${res.shop.rating}, Open ${res.shop.openingHours}, ${modeLabel})\n   • ${itemDetails} | Total: ₹${res.totalBasketPrice}`;
+    });
+
+    return {
+      parsed,
+      availableShops,
+      answer: `${availableShops.length} shop(s) have ${reqDesc} available right now:\n${lines.join('\n')}`,
+    };
+  }
+
+  /**
    * 24/7 AI Receptionist Query Handler
    */
   public answerCustomerQuestion(question: string): {
     answer: string;
     suggestedActions?: { label: string; action: string; data?: any }[];
     highlightShop?: Shop;
+    availableShopResults?: ShopSearchResult[];
+    requestedProducts?: ParsedProductRequest[];
   } {
     const q = question.toLowerCase();
     const shops = storage.getShops();
     const inventory = storage.getInventory();
 
-    // 1. Where can I find an oil packet? / products query
-    if (q.includes('oil') || q.includes('soap') || q.includes('tube light') || q.includes('bulb') || q.includes('find') || q.includes('where')) {
-      const parsed = this.parseCustomerRequest(question);
-      if (parsed.length > 0) {
-        const results = this.searchAndRankShops(parsed);
-        if (results.completeMatches.length > 0) {
-          const top = results.completeMatches[0];
-          return {
-            answer: `Yes! You can find ${parsed.map((p) => p.canonicalName).join(', ')} at **${top.shop.name}** (${top.distanceKm} km away in ${top.shop.locality}) for an estimated basket total of **₹${top.totalBasketPrice}**. Pickup & Delivery are both available.`,
-            suggestedActions: [
-              { label: `View ${top.shop.name}`, action: 'view_shop', data: top.shop.id },
-              { label: 'Compare All Shops', action: 'search', data: question },
-            ],
-            highlightShop: top.shop,
-          };
-        }
+    // 1. Multi-shop product availability query ("which shops are available for 4 kg rice right now", etc.)
+    const parsedForAvail = this.parseCustomerRequest(question);
+    if (
+      parsedForAvail.length > 0 &&
+      (q.includes('which') ||
+        q.includes('available') ||
+        q.includes('right now') ||
+        q.includes('find') ||
+        q.includes('where') ||
+        q.includes('shops') ||
+        q.includes('stores') ||
+        q.includes('rice') ||
+        q.includes('oil') ||
+        q.includes('soap') ||
+        q.includes('milk') ||
+        q.includes('tube light') ||
+        q.includes('bulb'))
+    ) {
+      const avail = this.findAvailableShopsForQuery(question);
+      if (avail.availableShops.length > 0) {
+        return {
+          answer: avail.answer,
+          suggestedActions: [
+            ...avail.availableShops.slice(0, 3).map((r) => ({
+              label: `Book from ${r.shop.name.split(' ').slice(0, 3).join(' ')} (₹${r.totalBasketPrice})`,
+              action: 'select_shop_with_items',
+              data: { shopId: r.shop.id, query: question },
+            })),
+            { label: 'Compare All Shops', action: 'search', data: question },
+          ],
+          highlightShop: avail.availableShops[0].shop,
+          availableShopResults: avail.availableShops,
+          requestedProducts: avail.parsed,
+        };
       }
     }
 
@@ -995,7 +1091,7 @@ class AIService {
     if (q.includes('cheapest') || q.includes('lowest price') || q.includes('best price')) {
       const parsed = this.parseCustomerRequest(question);
       const targetName = parsed.length > 0 ? parsed[0].canonicalName : 'Soap';
-      
+
       const relevantInv = inventory
         .filter((i) => this.isProductMatching(i, targetName) && i.quantity > 0)
         .sort((a, b) => a.price - b.price);
@@ -1270,10 +1366,10 @@ class AIService {
           dialect === 'te'
             ? `${targetCustomer?.name || 'కస్టమర్'} గారి ఖాతా స్టేట్‌మెంట్ PDF విజయవంతంగా డౌన్‌లోడ్ చేయబడింది (బకాయి ₹${targetCustomer?.khataBalance || 0}). ${isShareRequest ? 'కస్టమర్ వాట్సాప్‌కి పంపే లింక్ సిద్ధంగా ఉంది!' : ''} ✅`
             : dialect === 'tenglish'
-            ? `${targetCustomer?.name || 'Customer'} gari Khata statement PDF download ayindi (Due ₹${targetCustomer?.khataBalance || 0}). ${isShareRequest ? 'WhatsApp lo share cheyadaniki ready!' : 'File downloaded successfully!'} ✅`
-            : dialect === 'hi' || dialect === 'hinglish'
-            ? `${targetCustomer?.name || 'ग्राहक'} का खाता स्टेटमेंट PDF डाउनलोड हो गया है (बाकी ₹${targetCustomer?.khataBalance || 0})। ${isShareRequest ? 'व्हाट्सएप पर भेजने के लिए लिंक तैयार है।' : ''} ✅`
-            : `Khata statement PDF generated and downloaded for ${targetCustomer?.name || 'Customer'} (Pending: ₹${targetCustomer?.khataBalance || 0}). ✅`;
+              ? `${targetCustomer?.name || 'Customer'} gari Khata statement PDF download ayindi (Due ₹${targetCustomer?.khataBalance || 0}). ${isShareRequest ? 'WhatsApp lo share cheyadaniki ready!' : 'File downloaded successfully!'} ✅`
+              : dialect === 'hi' || dialect === 'hinglish'
+                ? `${targetCustomer?.name || 'ग्राहक'} का खाता स्टेटमेंट PDF डाउनलोड हो गया है (बाकी ₹${targetCustomer?.khataBalance || 0})। ${isShareRequest ? 'व्हाट्सएप पर भेजने के लिए लिंक तैयार है।' : ''} ✅`
+                : `Khata statement PDF generated and downloaded for ${targetCustomer?.name || 'Customer'} (Pending: ₹${targetCustomer?.khataBalance || 0}). ✅`;
 
         const ttsAudioText = targetCustomer?.name
           ? `${targetCustomer.name} gari Khata statement PDF download ayindi.`
@@ -1339,10 +1435,10 @@ class AIService {
           dialect === 'te'
             ? `దుకాణం వ్యాపార అమ్మకాల సమగ్ర రిపోర్టు PDF సిద్ధంగా ఉంది మరియు డౌన్‌లోడ్ చేయబడింది! (నేటి అమ్మకాలు: ₹${todaySales}) 📊`
             : dialect === 'tenglish'
-            ? `Store business sales report PDF download ayindi! Net sales ₹${todaySales}. 📊`
-            : dialect === 'hi' || dialect === 'hinglish'
-            ? `दुकान की बिक्री और बिज़नेस रिपोर्ट PDF डाउनलोड हो गई है! कुल बिक्री ₹${todaySales}। 📊`
-            : `Store business performance PDF generated and downloaded! Today's sales: ₹${todaySales}. 📊`;
+              ? `Store business sales report PDF download ayindi! Net sales ₹${todaySales}. 📊`
+              : dialect === 'hi' || dialect === 'hinglish'
+                ? `दुकान की बिक्री और बिज़नेस रिपोर्ट PDF डाउनलोड हो गई है! कुल बिक्री ₹${todaySales}। 📊`
+                : `Store business performance PDF generated and downloaded! Today's sales: ₹${todaySales}. 📊`;
 
         return {
           intent: 'GENERATE_PDF',
@@ -1361,8 +1457,8 @@ class AIService {
               dialect === 'te'
                 ? 'స్టోర్ సేల్స్ & బిజినెస్ రిపోర్ట్ PDF'
                 : dialect === 'hi'
-                ? 'दुकान बिक्री एवं बिज़नेस रिपोर्ट PDF'
-                : 'Store Performance & Sales Report PDF',
+                  ? 'दुकान बिक्री एवं बिज़नेस रिपोर्ट PDF'
+                  : 'Store Performance & Sales Report PDF',
             pdfAction: 'sales_report',
             payload: salesPayload,
           },
@@ -1388,10 +1484,10 @@ class AIService {
           dialect === 'te'
             ? `సరుకుల స్టాక్ ఆడిట్ రిపోర్టు PDF విజయవంతంగా డౌన్‌లోడ్ చేయబడింది! 📦`
             : dialect === 'tenglish'
-            ? `Store inventory stock report PDF download ayindi! 📦`
-            : dialect === 'hi' || dialect === 'hinglish'
-            ? `स्टॉक इन्वेंटरी रिपोर्ट PDF डाउनलोड हो गई है! 📦`
-            : `Store inventory audit PDF generated and downloaded! 📦`;
+              ? `Store inventory stock report PDF download ayindi! 📦`
+              : dialect === 'hi' || dialect === 'hinglish'
+                ? `स्टॉक इन्वेंटरी रिपोर्ट PDF डाउनलोड हो गई है! 📦`
+                : `Store inventory audit PDF generated and downloaded! 📦`;
 
         return {
           intent: 'GENERATE_PDF',
@@ -1445,10 +1541,10 @@ class AIService {
             dialect === 'te'
               ? 'ఖాతా పుస్తకం పేజీని ఓపెన్ చేస్తున్నాను... 📖'
               : dialect === 'tenglish'
-              ? 'Customer Khata book page open chestunnanu... 📖'
-              : dialect === 'hi' || dialect === 'hinglish'
-              ? 'खाता बही पेज खोल रहे हैं... 📖'
-              : 'Opening Customer Khata page now... 📖',
+                ? 'Customer Khata book page open chestunnanu... 📖'
+                : dialect === 'hi' || dialect === 'hinglish'
+                  ? 'खाता बही पेज खोल रहे हैं... 📖'
+                  : 'Opening Customer Khata page now... 📖',
           ttsAudioText: 'Customer Khata book page open chestunnanu.',
           targetLangCode,
           dialect,
@@ -1474,10 +1570,10 @@ class AIService {
             dialect === 'te'
               ? 'సరుకుల నిల్వ (ఇన్వెంటరీ) పేజీని ఓపెన్ చేస్తున్నాను... 📦'
               : dialect === 'tenglish'
-              ? 'Inventory stock management page open chestunnanu... 📦'
-              : dialect === 'hi' || dialect === 'hinglish'
-              ? 'इन्वेंटरी और सामान स्टॉक पेज खोल रहे हैं... 📦'
-              : 'Opening Inventory management page now... 📦',
+                ? 'Inventory stock management page open chestunnanu... 📦'
+                : dialect === 'hi' || dialect === 'hinglish'
+                  ? 'इन्वेंटरी और सामान स्टॉक पेज खोल रहे हैं... 📦'
+                  : 'Opening Inventory management page now... 📦',
           ttsAudioText: 'Store inventory stock page open chestunnanu.',
           targetLangCode,
           dialect,
@@ -1500,10 +1596,10 @@ class AIService {
             dialect === 'te'
               ? 'కస్టమర్ ఆర్డర్ల నిర్వహణ పేజీని ఓపెన్ చేస్తున్నాను... 🛍️'
               : dialect === 'tenglish'
-              ? 'Customer orders management page open chestunnanu... 🛍️'
-              : dialect === 'hi' || dialect === 'hinglish'
-              ? 'कस्टमर ऑर्डर मैनेजमेंट पेज खोल रहे हैं... 🛍️'
-              : 'Opening Orders management page now... 🛍️',
+                ? 'Customer orders management page open chestunnanu... 🛍️'
+                : dialect === 'hi' || dialect === 'hinglish'
+                  ? 'कस्टमर ऑर्डर मैनेजमेंट पेज खोल रहे हैं... 🛍️'
+                  : 'Opening Orders management page now... 🛍️',
           ttsAudioText: 'Orders management page open chestunnanu.',
           targetLangCode,
           dialect,
@@ -1530,10 +1626,10 @@ class AIService {
             dialect === 'te'
               ? 'అమ్మకాలు మరియు ఖర్చుల పేజీని ఓపెన్ చేస్తున్నాను... 💰'
               : dialect === 'tenglish'
-              ? 'Daily sales and expenses page open chestunnanu... 💰'
-              : dialect === 'hi' || dialect === 'hinglish'
-              ? 'बिक्री और खर्च पेज खोल रहे हैं... 💰'
-              : 'Opening Sales and Expenses page now... 💰',
+                ? 'Daily sales and expenses page open chestunnanu... 💰'
+                : dialect === 'hi' || dialect === 'hinglish'
+                  ? 'बिक्री और खर्च पेज खोल रहे हैं... 💰'
+                  : 'Opening Sales and Expenses page now... 💰',
           ttsAudioText: 'Daily sales and expenses page open chestunnanu.',
           targetLangCode,
           dialect,
@@ -1555,10 +1651,10 @@ class AIService {
             dialect === 'te'
               ? 'దుకాణం వ్యాపార రిపోర్టుల పేజీని ఓపెన్ చేస్తున్నాను... 📊'
               : dialect === 'tenglish'
-              ? 'Store business reports page open chestunnanu... 📊'
-              : dialect === 'hi' || dialect === 'hinglish'
-              ? 'दुकान की बिज़नेस रिपोर्ट पेज खोल रहे हैं... 📊'
-              : 'Opening Business Reports page now... 📊',
+                ? 'Store business reports page open chestunnanu... 📊'
+                : dialect === 'hi' || dialect === 'hinglish'
+                  ? 'दुकान की बिज़नेस रिपोर्ट पेज खोल रहे हैं... 📊'
+                  : 'Opening Business Reports page now... 📊',
           ttsAudioText: 'Business reports page open chestunnanu.',
           targetLangCode,
           dialect,
@@ -1580,10 +1676,10 @@ class AIService {
             dialect === 'te'
               ? 'Mana-AI కోపైలట్ పేజీని ఓపెన్ చేస్తున్నాను... 🤖'
               : dialect === 'tenglish'
-              ? 'Mana-AI business copilot page open chestunnanu... 🤖'
-              : dialect === 'hi' || dialect === 'hinglish'
-              ? 'Mana-AI सलाहकार पेज खोल रहे हैं... 🤖'
-              : 'Opening Mana-AI Copilot page now... 🤖',
+                ? 'Mana-AI business copilot page open chestunnanu... 🤖'
+                : dialect === 'hi' || dialect === 'hinglish'
+                  ? 'Mana-AI सलाहकार पेज खोल रहे हैं... 🤖'
+                  : 'Opening Mana-AI Copilot page now... 🤖',
           ttsAudioText: 'Mana-AI copilot page open chestunnanu.',
           targetLangCode,
           dialect,
@@ -1607,10 +1703,10 @@ class AIService {
             dialect === 'te'
               ? 'దుకాణం ప్రొఫైల్ వివరాల పేజీని ఓపెన్ చేస్తున్నాను... 🏪'
               : dialect === 'tenglish'
-              ? 'Shop profile details page open chestunnanu... 🏪'
-              : dialect === 'hi' || dialect === 'hinglish'
-              ? 'दुकान प्रोफाइल पेज खोल रहे हैं... 🏪'
-              : 'Opening Shop Profile page now... 🏪',
+                ? 'Shop profile details page open chestunnanu... 🏪'
+                : dialect === 'hi' || dialect === 'hinglish'
+                  ? 'दुकान प्रोफाइल पेज खोल रहे हैं... 🏪'
+                  : 'Opening Shop Profile page now... 🏪',
           ttsAudioText: 'Shop profile page open chestunnanu.',
           targetLangCode,
           dialect,
@@ -1633,10 +1729,10 @@ class AIService {
         dialect === 'te'
           ? 'నమస్కారం అండి! మీ కిరాణా దుకాణానికి స్వాగతం. ఈరోజు నేను మీకు ఏ విధంగా సహాయపడగలను?'
           : dialect === 'tenglish'
-          ? 'Namaskaram! Mana store copilot ready ga undi. Eeroju em help kavali?'
-          : dialect === 'hi' || dialect === 'hinglish'
-          ? 'नमस्ते जी! दुकान में आपका स्वागत है। आज मैं आपकी क्या मदद कर सकता हूँ?'
-          : 'Hello! Good morning. I am your Store AI Copilot. How can I help you today?';
+            ? 'Namaskaram! Mana store copilot ready ga undi. Eeroju em help kavali?'
+            : dialect === 'hi' || dialect === 'hinglish'
+              ? 'नमस्ते जी! दुकान में आपका स्वागत है। आज मैं आपकी क्या मदद कर सकता हूँ?'
+              : 'Hello! Good morning. I am your Store AI Copilot. How can I help you today?';
       return { intent: 'GREETING', actionType: 'greeting', reply, targetLangCode, dialect };
     }
 
@@ -1655,10 +1751,10 @@ class AIService {
         dialect === 'te'
           ? 'ధన్యవాదాలు అండి! మీ దుకాణ నిర్వహణలో ఎల్లప్పుడూ సంతోషంగా సహాయపడతాను.'
           : dialect === 'tenglish'
-          ? 'Welcome andi! Any time help kavali ante cheppandi.'
-          : dialect === 'hi' || dialect === 'hinglish'
-          ? 'बहुत-बहुत धन्यवाद! दुकान के किसी भी काम के लिए मुझे याद करें।'
-          : 'You are very welcome! Always here 24/7 to manage your store.';
+            ? 'Welcome andi! Any time help kavali ante cheppandi.'
+            : dialect === 'hi' || dialect === 'hinglish'
+              ? 'बहुत-बहुत धन्यवाद! दुकान के किसी भी काम के लिए मुझे याद करें।'
+              : 'You are very welcome! Always here 24/7 to manage your store.';
       return { intent: 'THANKS', actionType: 'thanks', reply, targetLangCode, dialect };
     }
 
@@ -1677,10 +1773,10 @@ class AIService {
         dialect === 'te'
           ? 'నేను స్టాక్ చెక్ చేయడం, సరుకులు చేర్చడం, అమ్మకాల లెక్కలు, కస్టమర్ ఖాతా బాకీలు నమోదు చేయడం, మరియు కస్టమర్ ఆర్డర్లను ప్రాసెస్ చేయడంలో సహాయపడతాను.'
           : dialect === 'tenglish'
-          ? 'Nenu stock checking, items add cheyadam, sales reports, customer khata, and order fulfillment lo continuous ga help chestanu.'
-          : dialect === 'hi' || dialect === 'hinglish'
-          ? 'मैं स्टॉक जांचने, नया सामान जोड़ने, दैनिक बिक्री रिपोर्ट, ग्राहक खाता बही और ग्राहक ऑर्डरों को संभालने में आपकी 24/7 मदद करता हूँ।'
-          : 'I can assist you with stock checks, inventory updates, customer khata credit tracking, daily sales figures, and live order fulfillment.';
+            ? 'Nenu stock checking, items add cheyadam, sales reports, customer khata, and order fulfillment lo continuous ga help chestanu.'
+            : dialect === 'hi' || dialect === 'hinglish'
+              ? 'मैं स्टॉक जांचने, नया सामान जोड़ने, दैनिक बिक्री रिपोर्ट, ग्राहक खाता बही और ग्राहक ऑर्डरों को संभालने में आपकी 24/7 मदद करता हूँ।'
+              : 'I can assist you with stock checks, inventory updates, customer khata credit tracking, daily sales figures, and live order fulfillment.';
       return { intent: 'HELP', actionType: 'help', reply, targetLangCode, dialect };
     }
 
@@ -1700,10 +1796,10 @@ class AIService {
         dialect === 'te'
           ? `ఈరోజు మీ దుకాణం మొత్తం అమ్మకాలు ₹${todayTotal.toLocaleString('en-IN')} (${count} లావాదేవీలు). వ్యాపారం నిలకడగా సాగుతోంది! 📈`
           : dialect === 'tenglish'
-          ? `Eeroju total sales ₹${todayTotal.toLocaleString('en-IN')} (${count} transactions). Store running great! 📈`
-          : dialect === 'hi' || dialect === 'hinglish'
-          ? `आज की कुल बिक्री ₹${todayTotal.toLocaleString('en-IN')} (${count} लेन-देन) है। व्यापार बहुत अच्छा चल रहा है! 📈`
-          : `Today's total sales stand at ₹${todayTotal.toLocaleString('en-IN')} across ${count} recorded transactions. 📈`;
+            ? `Eeroju total sales ₹${todayTotal.toLocaleString('en-IN')} (${count} transactions). Store running great! 📈`
+            : dialect === 'hi' || dialect === 'hinglish'
+              ? `आज की कुल बिक्री ₹${todayTotal.toLocaleString('en-IN')} (${count} लेन-देन) है। व्यापार बहुत अच्छा चल रहा है! 📈`
+              : `Today's total sales stand at ₹${todayTotal.toLocaleString('en-IN')} across ${count} recorded transactions. 📈`;
       return { intent: 'SALES_TODAY', actionType: 'sales_today', reply, targetLangCode, dialect };
     }
 
@@ -1720,10 +1816,10 @@ class AIService {
         dialect === 'te'
           ? `నిన్న మీ దుకాణంలో మొత్తం ₹${yesterdaySales.toLocaleString('en-IN')} అమ్మకాలు జరిగాయి.`
           : dialect === 'tenglish'
-          ? `Ninna store sales total ₹${yesterdaySales.toLocaleString('en-IN')} ayyayi.`
-          : dialect === 'hi' || dialect === 'hinglish'
-          ? `कल आपकी दुकान में कुल ₹${yesterdaySales.toLocaleString('en-IN')} की बिक्री हुई थी।`
-          : `Yesterday's total sales were ₹${yesterdaySales.toLocaleString('en-IN')}.`;
+            ? `Ninna store sales total ₹${yesterdaySales.toLocaleString('en-IN')} ayyayi.`
+            : dialect === 'hi' || dialect === 'hinglish'
+              ? `कल आपकी दुकान में कुल ₹${yesterdaySales.toLocaleString('en-IN')} की बिक्री हुई थी।`
+              : `Yesterday's total sales were ₹${yesterdaySales.toLocaleString('en-IN')}.`;
       return { intent: 'SALES_YESTERDAY', actionType: 'sales_yesterday', reply, targetLangCode, dialect };
     }
 
@@ -1746,10 +1842,10 @@ class AIService {
         dialect === 'te'
           ? `కస్టమర్లు ఇంకా చెల్లించాల్సిన మొత్తం బాకీ ₹${totalDue.toLocaleString('en-IN')} (${customers.length} ఖాతాలు). ఎక్కువ బాకీ ఉన్నవారు: ${topList}.`
           : dialect === 'tenglish'
-          ? `Customers inka pay cheyalsina total pending ₹${totalDue.toLocaleString('en-IN')}. Top balances: ${topList}.`
-          : dialect === 'hi' || dialect === 'hinglish'
-          ? `ग्राहकों का कुल बकाया भुगतान ₹${totalDue.toLocaleString('en-IN')} है। मुख्य बकाया: ${topList}।`
-          : `Total outstanding customer dues amount to ₹${totalDue.toLocaleString('en-IN')} across ${customers.length} accounts. Top: ${topList}.`;
+            ? `Customers inka pay cheyalsina total pending ₹${totalDue.toLocaleString('en-IN')}. Top balances: ${topList}.`
+            : dialect === 'hi' || dialect === 'hinglish'
+              ? `ग्राहकों का कुल बकाया भुगतान ₹${totalDue.toLocaleString('en-IN')} है। मुख्य बकाया: ${topList}।`
+              : `Total outstanding customer dues amount to ₹${totalDue.toLocaleString('en-IN')} across ${customers.length} accounts. Top: ${topList}.`;
       return { intent: 'CUSTOMER_DUE', actionType: 'customer_due', reply, targetLangCode, dialect };
     }
 
@@ -1769,10 +1865,10 @@ class AIService {
         dialect === 'te'
           ? `మీ దుకాణంలో ఎక్కువగా అమ్ముడయ్యే వస్తువులు: ${top}. వీటి నిల్వలను తగినంత ఉంచుకోండి.`
           : dialect === 'tenglish'
-          ? `Store lo fastest moving items: ${top}. Ready ga stock maintain cheyandi.`
-          : dialect === 'hi' || dialect === 'hinglish'
-          ? `दुकान में सबसे ज्यादा बिकने वाले सामान हैं: ${top}। इनका स्टॉक बनाए रखें।`
-          : `Your top selling products are: ${top}. Ensure these maintain healthy stock levels.`;
+            ? `Store lo fastest moving items: ${top}. Ready ga stock maintain cheyandi.`
+            : dialect === 'hi' || dialect === 'hinglish'
+              ? `दुकान में सबसे ज्यादा बिकने वाले सामान हैं: ${top}। इनका स्टॉक बनाए रखें।`
+              : `Your top selling products are: ${top}. Ensure these maintain healthy stock levels.`;
       return { intent: 'TOP_PRODUCTS', actionType: 'top_products', reply, targetLangCode, dialect };
     }
 
@@ -1793,8 +1889,8 @@ class AIService {
           dialect === 'te'
             ? 'ప్రస్తుతం దుకాణంలో అన్ని వస్తువుల స్టాక్ తగినంతగా ఉంది! ఏ వస్తువు కొరత లేదు.'
             : dialect === 'hi'
-            ? 'फिलहाल दुकान में सभी सामान पर्याप्त मात्रा में उपलब्ध हैं।'
-            : 'All store inventory items are currently in healthy stock!';
+              ? 'फिलहाल दुकान में सभी सामान पर्याप्त मात्रा में उपलब्ध हैं।'
+              : 'All store inventory items are currently in healthy stock!';
         return { intent: 'LOW_STOCK', actionType: 'low_stock', reply, targetLangCode, dialect };
       }
       const listStr = lowStock.map((l) => `${l.productName} (${l.quantity} ${l.unit})`).join(', ');
@@ -1802,10 +1898,10 @@ class AIService {
         dialect === 'te'
           ? `స్టాక్ తక్కువగా ఉన్న వస్తువులు: ${listStr}. వెంటనే రీస్టాక్ ఆర్డర్ చేయండి.`
           : dialect === 'tenglish'
-          ? `Low stock items: ${listStr}. Ventane restock cheyadam manchidi.`
-          : dialect === 'hi' || dialect === 'hinglish'
-          ? `कम स्टॉक वाले सामान: ${listStr}। कृपया जल्द से जल्द नया स्टॉक मंगाएं।`
-          : `Low stock alerts: ${listStr}. Please plan a distributor restock.`;
+            ? `Low stock items: ${listStr}. Ventane restock cheyadam manchidi.`
+            : dialect === 'hi' || dialect === 'hinglish'
+              ? `कम स्टॉक वाले सामान: ${listStr}। कृपया जल्द से जल्द नया स्टॉक मंगाएं।`
+              : `Low stock alerts: ${listStr}. Please plan a distributor restock.`;
       return { intent: 'LOW_STOCK', actionType: 'low_stock', reply, targetLangCode, dialect };
     }
 
@@ -1823,10 +1919,10 @@ class AIService {
         dialect === 'te'
           ? `ఈ నెలలో గడువు సమీపిస్తున్న వస్తువులు: ${expiringItems}. మొదట వీటిని విక్రయించండి.`
           : dialect === 'tenglish'
-          ? `Ee month expiry approaching items: ${expiringItems}. First ivi sell cheyandi.`
-          : dialect === 'hi' || dialect === 'hinglish'
-          ? `इस महीने एक्सपायर होने वाले संभावित सामान: ${expiringItems}। इन्हें पहले बेचें।`
-          : `Products nearing expiry this month: ${expiringItems}. Consider prioritizing their sale.`;
+            ? `Ee month expiry approaching items: ${expiringItems}. First ivi sell cheyandi.`
+            : dialect === 'hi' || dialect === 'hinglish'
+              ? `इस महीने एक्सपायर होने वाले संभावित सामान: ${expiringItems}। इन्हें पहले बेचें।`
+              : `Products nearing expiry this month: ${expiringItems}. Consider prioritizing their sale.`;
       return { intent: 'EXPIRY_CHECK', actionType: 'expiry_check', reply, targetLangCode, dialect };
     }
 
@@ -1839,10 +1935,10 @@ class AIService {
         dialect === 'te'
           ? 'ఎన్ని ప్యాకెట్లు లేదా యూనిట్లు స్టాక్‌లో చేర్చాలో ఖచ్చితమైన సంఖ్య చెప్పండి (ఉదా: 2 లేదా 5).'
           : dialect === 'tenglish'
-          ? 'Enni packets add cheyalo number cheppandi (e.g. 2 or 5 packets).'
-          : dialect === 'hi' || dialect === 'hinglish'
-          ? 'कितने पैकेट जोड़ने हैं, कृपया सटीक संख्या बताइए (जैसे 2 या 5 पैकेट)।'
-          : 'Please tell me the exact quantity to add (e.g. 2 or 5 packets).';
+            ? 'Enni packets add cheyalo number cheppandi (e.g. 2 or 5 packets).'
+            : dialect === 'hi' || dialect === 'hinglish'
+              ? 'कितने पैकेट जोड़ने हैं, कृपया सटीक संख्या बताइए (जैसे 2 या 5 पैकेट)।'
+              : 'Please tell me the exact quantity to add (e.g. 2 or 5 packets).';
       return { intent: 'AMBIGUOUS_QUANTITY', actionType: 'clarification', reply, targetLangCode, dialect };
     }
 
@@ -1855,10 +1951,10 @@ class AIService {
         dialect === 'te'
           ? 'ఏ బ్రాండ్ లేదా ఏ వస్తువు చేర్చాలో పేరు చెప్పండి? (ఉదా: లక్స్ సబ్బు లేదా ఆయిల్ ప్యాకెట్).'
           : dialect === 'tenglish'
-          ? 'Ye product or item add cheyalo name cheppandi? (e.g. Lux soap or Oil packet).'
-          : dialect === 'hi' || dialect === 'hinglish'
-          ? 'कौन सा सामान या ब्रांड जोड़ना है, कृपया नाम बताइए? (जैसे लक्स साबुन या तेल पैकेट)।'
-          : 'Which product or brand would you like to add? (e.g. Soap or Oil packet).';
+            ? 'Ye product or item add cheyalo name cheppandi? (e.g. Lux soap or Oil packet).'
+            : dialect === 'hi' || dialect === 'hinglish'
+              ? 'कौन सा सामान या ब्रांड जोड़ना है, कृपया नाम बताइए? (जैसे लक्स साबुन या तेल पैकेट)।'
+              : 'Which product or brand would you like to add? (e.g. Soap or Oil packet).';
       return { intent: 'UNKNOWN_PRODUCT', actionType: 'clarification', reply, targetLangCode, dialect };
     }
 
@@ -1876,10 +1972,10 @@ class AIService {
         dialect === 'te'
           ? `${prodName} అమ్మకం ధరను ₹${newPrice} గా మార్చనా? దయచేసి ఖరారు చేయండి.`
           : dialect === 'tenglish'
-          ? `${prodName} selling price ni ₹${newPrice} ga update cheyana? Confirm cheyandi.`
-          : dialect === 'hi' || dialect === 'hinglish'
-          ? `क्या आप ${prodName} का विक्रय मूल्य ₹${newPrice} करना चाहते हैं? कृपया पुष्टि करें।`
-          : `Do you want to set the selling price of ${prodName} to ₹${newPrice}? Please confirm.`;
+            ? `${prodName} selling price ni ₹${newPrice} ga update cheyana? Confirm cheyandi.`
+            : dialect === 'hi' || dialect === 'hinglish'
+              ? `क्या आप ${prodName} का विक्रय मूल्य ₹${newPrice} करना चाहते हैं? कृपया पुष्टि करें।`
+              : `Do you want to set the selling price of ${prodName} to ₹${newPrice}? Please confirm.`;
       return {
         intent: 'SET_PRICE',
         actionType: 'set_price',
@@ -1912,10 +2008,10 @@ class AIService {
         dialect === 'te'
           ? `స్టాక్ నుంచి ${qty} ${prodName} తొలగించనా? దయచేసి ఖరారు చేయండి.`
           : dialect === 'tenglish'
-          ? `Stock nunchi ${qty} ${prodName} remove cheyana? Confirm cheyandi.`
-          : dialect === 'hi' || dialect === 'hinglish'
-          ? `क्या स्टॉक से ${qty} ${prodName} हटा दिए जाएं? कृपया पुष्टि करें।`
-          : `Remove ${qty} ${prodName} from store stock? Please confirm.`;
+            ? `Stock nunchi ${qty} ${prodName} remove cheyana? Confirm cheyandi.`
+            : dialect === 'hi' || dialect === 'hinglish'
+              ? `क्या स्टॉक से ${qty} ${prodName} हटा दिए जाएं? कृपया पुष्टि करें।`
+              : `Remove ${qty} ${prodName} from store stock? Please confirm.`;
       return {
         intent: 'REMOVE_INVENTORY',
         actionType: 'remove_inventory',
@@ -1945,10 +2041,10 @@ class AIService {
         dialect === 'te'
           ? `${prodName} మొత్తం స్టాక్‌ను ${newQty} గా సెట్ చేయనా? ఖరారు చేయండి.`
           : dialect === 'tenglish'
-          ? `${prodName} quantity ni ${newQty} ki update cheyana? Confirm cheyandi.`
-          : dialect === 'hi' || dialect === 'hinglish'
-          ? `क्या ${prodName} की कुल मात्रा ${newQty} सेट की जाए? कृपया पुष्टि करें।`
-          : `Update stock level of ${prodName} to ${newQty}? Please confirm.`;
+            ? `${prodName} quantity ni ${newQty} ki update cheyana? Confirm cheyandi.`
+            : dialect === 'hi' || dialect === 'hinglish'
+              ? `क्या ${prodName} की कुल मात्रा ${newQty} सेट की जाए? कृपया पुष्टि करें।`
+              : `Update stock level of ${prodName} to ${newQty}? Please confirm.`;
       return {
         intent: 'UPDATE_STOCK',
         actionType: 'update_stock',
@@ -1978,10 +2074,10 @@ class AIService {
         dialect === 'te'
           ? `బిల్లుపై ₹${discAmt} డిస్కౌంట్ వర్తింపజేయనా? ఖరారు చేయండి.`
           : dialect === 'tenglish'
-          ? `Bill meeda ₹${discAmt} discount apply cheyana? Confirm cheyandi.`
-          : dialect === 'hi' || dialect === 'hinglish'
-          ? `क्या बिल पर ₹${discAmt} की छूट लागू की जाए? कृपया पुष्टि करें।`
-          : `Apply a discount of ₹${discAmt} to the bill? Please confirm.`;
+            ? `Bill meeda ₹${discAmt} discount apply cheyana? Confirm cheyandi.`
+            : dialect === 'hi' || dialect === 'hinglish'
+              ? `क्या बिल पर ₹${discAmt} की छूट लागू की जाए? कृपया पुष्टि करें।`
+              : `Apply a discount of ₹${discAmt} to the bill? Please confirm.`;
       return {
         intent: 'DISCOUNT',
         actionType: 'discount',
@@ -2005,10 +2101,10 @@ class AIService {
         dialect === 'te'
           ? `డిస్ట్రిబ్యూటర్‌కు ${qty} ${prodName} ఆర్డర్ పంపనా? ఖరారు చేయండి.`
           : dialect === 'tenglish'
-          ? `Supplier ki ${qty} ${prodName} order place cheyana? Confirm cheyandi.`
-          : dialect === 'hi' || dialect === 'hinglish'
-          ? `क्या सप्लायर को ${qty} ${prodName} का ऑर्डर भेजा जाए? कृपया पुष्टि करें।`
-          : `Place a distributor replenishment order for ${qty} ${prodName}? Please confirm.`;
+            ? `Supplier ki ${qty} ${prodName} order place cheyana? Confirm cheyandi.`
+            : dialect === 'hi' || dialect === 'hinglish'
+              ? `क्या सप्लायर को ${qty} ${prodName} का ऑर्डर भेजा जाए? कृपया पुष्टि करें।`
+              : `Place a distributor replenishment order for ${qty} ${prodName}? Please confirm.`;
       return {
         intent: 'SUPPLIER_ORDER',
         actionType: 'supplier_order',
@@ -2034,10 +2130,10 @@ class AIService {
         dialect === 'te'
           ? `కస్టమర్ వాపస్ చేసిన ${qty} ${prodName} తిరిగి స్టాక్‌లో కలపనా? ఖరారు చేయండి.`
           : dialect === 'tenglish'
-          ? `Customer return chesina ${qty} ${prodName} stock lo add cheyana? Confirm cheyandi.`
-          : dialect === 'hi' || dialect === 'hinglish'
-          ? `क्या ग्राहक द्वारा वापस किया गया ${qty} ${prodName} स्टॉक में जोड़ा जाए? पुष्टि करें।`
-          : `Accept return of ${qty} ${prodName} and restock? Please confirm.`;
+            ? `Customer return chesina ${qty} ${prodName} stock lo add cheyana? Confirm cheyandi.`
+            : dialect === 'hi' || dialect === 'hinglish'
+              ? `क्या ग्राहक द्वारा वापस किया गया ${qty} ${prodName} स्टॉक में जोड़ा जाए? पुष्टि करें।`
+              : `Accept return of ${qty} ${prodName} and restock? Please confirm.`;
       return {
         intent: 'RETURN_ITEM',
         actionType: 'return_item',
@@ -2062,10 +2158,10 @@ class AIService {
         dialect === 'te'
           ? 'కస్టమర్ నగదు చెల్లింపు విజయవంతంగా రికార్డు చేయబడింది. ✅'
           : dialect === 'tenglish'
-          ? 'Customer cash payment successfully recorded. ✅'
-          : dialect === 'hi' || dialect === 'hinglish'
-          ? 'ग्राहक का नकद भुगतान सफलतापूर्वक दर्ज कर लिया गया है। ✅'
-          : 'Customer cash payment successfully recorded. ✅';
+            ? 'Customer cash payment successfully recorded. ✅'
+            : dialect === 'hi' || dialect === 'hinglish'
+              ? 'ग्राहक का नकद भुगतान सफलतापूर्वक दर्ज कर लिया गया है। ✅'
+              : 'Customer cash payment successfully recorded. ✅';
       return { intent: 'PAYMENT_CASH', actionType: 'payment_cash', reply, targetLangCode, dialect };
     }
 
@@ -2083,10 +2179,10 @@ class AIService {
         dialect === 'te'
           ? 'కస్టమర్ UPI చెల్లింపు రికార్డు చేయబడింది. ధన్యవాదాలు! ✅'
           : dialect === 'tenglish'
-          ? 'Customer UPI transaction recorded. ✅'
-          : dialect === 'hi' || dialect === 'hinglish'
-          ? 'ग्राहक का UPI भुगतान सफलतापूर्वक दर्ज हो गया है। ✅'
-          : 'Customer UPI transaction verified and recorded. ✅';
+            ? 'Customer UPI transaction recorded. ✅'
+            : dialect === 'hi' || dialect === 'hinglish'
+              ? 'ग्राहक का UPI भुगतान सफलतापूर्वक दर्ज हो गया है। ✅'
+              : 'Customer UPI transaction verified and recorded. ✅';
       return { intent: 'PAYMENT_UPI', actionType: 'payment_upi', reply, targetLangCode, dialect };
     }
 
@@ -2108,10 +2204,10 @@ class AIService {
           dialect === 'te'
             ? `${item.productName} ధర ప్రతి ${item.unit} కు ₹${item.price}.`
             : dialect === 'tenglish'
-            ? `${item.productName} selling rate ₹${item.price} per ${item.unit}.`
-            : dialect === 'hi' || dialect === 'hinglish'
-            ? `${item.productName} की कीमत ₹${item.price} प्रति ${item.unit} है।`
-            : `The current selling price of ${item.productName} is ₹${item.price} per ${item.unit}.`;
+              ? `${item.productName} selling rate ₹${item.price} per ${item.unit}.`
+              : dialect === 'hi' || dialect === 'hinglish'
+                ? `${item.productName} की कीमत ₹${item.price} प्रति ${item.unit} है।`
+                : `The current selling price of ${item.productName} is ₹${item.price} per ${item.unit}.`;
         return { intent: 'PRODUCT_PRICE', actionType: 'product_price', reply, targetLangCode, dialect };
       }
     }
@@ -2137,10 +2233,10 @@ class AIService {
           dialect === 'te'
             ? `మన దుకాణంలో ${item.productName} ప్రస్తుతం ${item.quantity} ${item.unit} అందుబాటులో ఉన్నాయి.`
             : dialect === 'tenglish'
-            ? `Mana daggara ${item.productName} currently ${item.quantity} ${item.unit} available ga unnayi.`
-            : dialect === 'hi' || dialect === 'hinglish'
-            ? `हमारी दुकान में ${item.productName} के ${item.quantity} ${item.unit} उपलब्ध हैं।`
-            : `We currently have ${item.quantity} ${item.unit} of ${item.productName} in stock.`;
+              ? `Mana daggara ${item.productName} currently ${item.quantity} ${item.unit} available ga unnayi.`
+              : dialect === 'hi' || dialect === 'hinglish'
+                ? `हमारी दुकान में ${item.productName} के ${item.quantity} ${item.unit} उपलब्ध हैं।`
+                : `We currently have ${item.quantity} ${item.unit} of ${item.productName} in stock.`;
         return { intent: 'CHECK_STOCK', actionType: 'check_stock', reply, targetLangCode, dialect };
       }
     }
@@ -2164,10 +2260,10 @@ class AIService {
         dialect === 'te'
           ? `లభించిన వస్తువులు: ${itemsStr}.`
           : dialect === 'tenglish'
-          ? `Found products: ${itemsStr}.`
-          : dialect === 'hi' || dialect === 'hinglish'
-          ? `उपलब्ध सामान: ${itemsStr}।`
-          : `Catalog search results: ${itemsStr}.`;
+            ? `Found products: ${itemsStr}.`
+            : dialect === 'hi' || dialect === 'hinglish'
+              ? `उपलब्ध सामान: ${itemsStr}।`
+              : `Catalog search results: ${itemsStr}.`;
       return { intent: 'SEARCH_PRODUCT', actionType: 'search_product', reply, targetLangCode, dialect };
     }
 
@@ -2181,10 +2277,10 @@ class AIService {
         dialect === 'te'
           ? `ప్రస్తుత బిల్లు మొత్తం ₹${activeTotal}.`
           : dialect === 'tenglish'
-          ? `Current bill total amount ₹${activeTotal} ayyindi.`
-          : dialect === 'hi' || dialect === 'hinglish'
-          ? `वर्तमान बिल का कुल योग ₹${activeTotal} हुआ है।`
-          : `The total bill amount is ₹${activeTotal}.`;
+            ? `Current bill total amount ₹${activeTotal} ayyindi.`
+            : dialect === 'hi' || dialect === 'hinglish'
+              ? `वर्तमान बिल का कुल योग ₹${activeTotal} हुआ है।`
+              : `The total bill amount is ₹${activeTotal}.`;
       return { intent: 'BILL_TOTAL', actionType: 'bill_total', reply, targetLangCode, dialect };
     }
 
@@ -2200,10 +2296,10 @@ class AIService {
         dialect === 'te'
           ? `బిల్లు సిద్ధమైంది: ${itemsList}. మొత్తం ₹${estTotal}. ప్రింట్ లేదా సేవ్ చేయవచ్చు.`
           : dialect === 'tenglish'
-          ? `Bill created: ${itemsList}. Total ₹${estTotal}. Ready to print/save.`
-          : dialect === 'hi' || dialect === 'hinglish'
-          ? `बिल तैयार हो गया: ${itemsList}। कुल योग ₹${estTotal}।`
-          : `Customer bill generated: ${itemsList} for total ₹${estTotal}.`;
+            ? `Bill created: ${itemsList}. Total ₹${estTotal}. Ready to print/save.`
+            : dialect === 'hi' || dialect === 'hinglish'
+              ? `बिल तैयार हो गया: ${itemsList}। कुल योग ₹${estTotal}।`
+              : `Customer bill generated: ${itemsList} for total ₹${estTotal}.`;
       return { intent: 'BILL_CREATE', actionType: 'bill_create', reply, targetLangCode, dialect };
     }
 
@@ -2262,10 +2358,10 @@ class AIService {
           dialect === 'te'
             ? `స్టాక్‌లో విజయవంతంగా చేర్చబడ్డాయి: ${itemsStr}. రికార్డు భద్రపరచబడింది! ✅`
             : dialect === 'tenglish'
-            ? `Store stock lo add ayyayi: ${itemsStr}. Saved to inventory! ✅`
-            : dialect === 'hi' || dialect === 'hinglish'
-            ? `स्टॉक में सफलतापूर्वक जोड़ दिया गया: ${itemsStr}। इन्वेंटरी अपडेट हो गई! ✅`
-            : `Successfully added ${itemsStr} to store inventory. ✅`;
+              ? `Store stock lo add ayyayi: ${itemsStr}. Saved to inventory! ✅`
+              : dialect === 'hi' || dialect === 'hinglish'
+                ? `स्टॉक में सफलतापूर्वक जोड़ दिया गया: ${itemsStr}। इन्वेंटरी अपडेट हो गई! ✅`
+                : `Successfully added ${itemsStr} to store inventory. ✅`;
         return {
           intent: 'ADD_INVENTORY',
           actionType: 'inventory_add',
@@ -2354,8 +2450,8 @@ class AIService {
           hasTe
             ? 'క్షమించండి, మీరు ఏ సరుకులు కావాలో స్పష్టంగా చెప్పండి (ఉదాహరణకు: 2 ప్యాకెట్ల పాలు, 1 కేజీ చక్కెర).'
             : hasHi
-            ? 'माफ कीजिए, आप कौन सा सामान चाहते हैं? कृपया बोलें (जैसे: 2 पैकेट दूध, 1 किलो चीनी)।'
-            : 'Could not detect grocery items. Please speak items with quantities (e.g., 2 packets milk, 1kg sugar).',
+              ? 'माफ कीजिए, आप कौन सा सामान चाहते हैं? कृपया बोलें (जैसे: 2 पैकेट दूध, 1 किलो चीनी)।'
+              : 'Could not detect grocery items. Please speak items with quantities (e.g., 2 packets milk, 1kg sugar).',
         ttsAudioText: hasTe
           ? 'Kshaminchandi, meeru ye items kavalo cheppandi. Udaharanaki: 2 packets milk, 1kg sugar.'
           : 'Could not detect items. Please state products and quantities.',
@@ -2403,8 +2499,8 @@ class AIService {
       hasTe
         ? `మీరు ${itemsSummary} ఆర్డర్ చేయాలనుకుంటున్నారు. ${shop.name} నుండి మొత్తం ₹${total} (డెలివరీ ${deliveryFee === 0 ? 'ఉచితం' : `₹${deliveryFee}`}). ఆర్డర్ కన్ఫర్మ్ చేయమంటారా? 'ఆర్డర్ పెట్టు' లేదా 'Confirm order' అని చెప్పండి.`
         : hasHi
-        ? `आप ${itemsSummary} ऑर्डर करना चाहते हैं। ${shop.name} से कुल राशि ₹${total} है। क्या ऑर्डर कन्फर्म करें? 'ऑर्डर लगाओ' या 'Confirm order' बोलें।`
-        : `You want to order ${itemsSummary} from ${shop.name}. Total is ₹${total} (Delivery: ${deliveryFee === 0 ? 'FREE' : `₹${deliveryFee}`}). Shall I place this order? Say 'Confirm order' to proceed.`;
+          ? `आप ${itemsSummary} ऑर्डर करना चाहते हैं। ${shop.name} से कुल राशि ₹${total} है। क्या ऑर्डर कन्फर्म करें? 'ऑर्डर लगाओ' या 'Confirm order' बोलें।`
+          : `You want to order ${itemsSummary} from ${shop.name}. Total is ₹${total} (Delivery: ${deliveryFee === 0 ? 'FREE' : `₹${deliveryFee}`}). Shall I place this order? Say 'Confirm order' to proceed.`;
 
     const ttsAudioText = `Meeru ${itemsSummary} order cheyalanukuntunnaru. Total ${total} rupees. Order confirm cheyamantara?`;
 

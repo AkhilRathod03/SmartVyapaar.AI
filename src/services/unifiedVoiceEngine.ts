@@ -3,7 +3,9 @@ import { storage } from './storageService';
 import { voiceBiometrics } from './voiceBiometricsService';
 import {
   InventoryItem,
+  ParsedProductRequest,
   Shop,
+  ShopSearchResult,
   UnifiedDraftBill,
   UnifiedDraftItem,
   UnifiedOrderingMode,
@@ -24,6 +26,7 @@ export interface UnifiedProcessResult {
     | 'items_updated'
     | 'awaiting_confirmation'
     | 'place_home_order_now'
+    | 'direct_book_with_qr'
     | 'partial_spot_payment'
     | 'confirmed'
     | 'cancelled'
@@ -32,6 +35,11 @@ export interface UnifiedProcessResult {
     | 'khata_pdf'
     | 'clarification_needed';
   spokenPaidAmount?: number;
+  cashTendered?: number;
+  paymentMethodHint?: 'cash' | 'upi';
+  finalizeWithKhataQr?: boolean;
+  availableShopResults?: ShopSearchResult[];
+  requestedProducts?: ParsedProductRequest[];
   orderToTrackId?: string;
 }
 
@@ -273,13 +281,30 @@ class UnifiedVoiceEngine {
   /**
    * Finds matching product strictly inside a specific shop's real inventory.
    */
-  private findCatalogMatch(inventory: InventoryItem[], canonicalOrRaw: string): InventoryItem | undefined {
+  private findCatalogMatch(
+    inventory: InventoryItem[],
+    canonicalOrRaw: string,
+    preferredUnit?: string
+  ): InventoryItem | undefined {
     const q = canonicalOrRaw.toLowerCase().trim();
     const tokens = q.split(/\s+/).filter((t) => t.length >= 3);
 
-    // 1. Direct aiService matcher
-    const direct = inventory.find((inv) => aiService.isProductMatching(inv, canonicalOrRaw));
-    if (direct) return direct;
+    // 1. Direct aiService matcher (prefer matching unit like 1kg retail over 25kg bags)
+    const directMatches = inventory.filter((inv) => aiService.isProductMatching(inv, canonicalOrRaw));
+    if (directMatches.length > 0) {
+      if (preferredUnit) {
+        const unitMatched =
+          directMatches.find(
+            (inv) => inv.quantity > 0 && inv.unit.toLowerCase() === preferredUnit.toLowerCase()
+          ) || directMatches.find((inv) => inv.unit.toLowerCase() === preferredUnit.toLowerCase());
+        if (unitMatched) return unitMatched;
+      }
+      return (
+        directMatches.find((inv) => inv.quantity > 0 && inv.unit.toLowerCase() !== 'bag') ||
+        directMatches.find((inv) => inv.quantity > 0) ||
+        directMatches[0]
+      );
+    }
 
     // 2. Fallback token overlap in THAT shop's catalog only
     return inventory.find((inv) => {
@@ -347,8 +372,34 @@ class UnifiedVoiceEngine {
       ? 'hi-IN'
       : 'en-IN';
 
-    // 1. Check if user named a specific shop (strictly isolated, never mixes stores)
+    // 1. Check if user is asking which shops have items available right now (24/7 availability lookup)
     const shopMatch = this.resolveShopFromText(raw);
+    const isShopAvailabilityQuery =
+      !shopMatch.exactShop &&
+      (/\b(?:which|what|any)\s+(?:shops?|stores?)\b/i.test(lower) ||
+        (/\b(?:available|availability|in\s+stock)\b/i.test(lower) &&
+          /\b(?:right\s+now|currently|nearby|shops?|stores?)\b/i.test(lower)) ||
+        /\bwhere\s+(?:can\s+i|to)\s+(?:find|get|buy|order)\b/i.test(lower));
+
+    if (isShopAvailabilityQuery) {
+      const qa = aiService.answerCustomerQuestion(raw);
+      return {
+        draft,
+        actionHint: 'qa_response',
+        langCode,
+        availableShopResults: qa.availableShopResults,
+        requestedProducts: qa.requestedProducts,
+        replyEn: qa.answer,
+        replyTe: qa.answer,
+        replyHi: qa.answer,
+        ttsText:
+          qa.availableShopResults && qa.availableShopResults.length > 0
+            ? `${qa.availableShopResults.length} shops have this available right now. Top match is ${qa.availableShopResults[0].shop.name} at ${qa.availableShopResults[0].totalBasketPrice} rupees.`
+            : qa.answer,
+      };
+    }
+
+    // 1b. Check if user named a specific shop (strictly isolated, never mixes stores)
     if (shopMatch.ambiguousShops.length > 1) {
       const names = shopMatch.ambiguousShops.map((s) => s.name).join(', ');
       return {
@@ -474,7 +525,7 @@ class UnifiedVoiceEngine {
       };
     }
 
-    // 4b. Partial Spot Payment + Remaining to Particular Customer's Khata
+    // 4b. Partial Spot Payment, Cash Change & "Add Remaining Amount in My Khata with QR"
     const isPartialOrKhataSpeech =
       draft.items.length > 0 &&
       (lower.includes('remaining') ||
@@ -482,33 +533,80 @@ class UnifiedVoiceEngine {
         lower.includes('rest in khata') ||
         lower.includes('put in khata') ||
         lower.includes('add to khata') ||
+        lower.includes('in my khata') ||
         lower.includes('khata lo') ||
         lower.includes('udhaar') ||
         lower.includes('baaki') ||
+        lower.includes('cash change') ||
+        lower.includes('return change') ||
         /\bpaid\s*(?:rs\.?|₹)?\s*\d+/i.test(lower) ||
-        /\bpaying\s*(?:rs\.?|₹)?\s*\d+/i.test(lower));
+        /\bpaying\s*(?:rs\.?|₹)?\s*\d+/i.test(lower) ||
+        /\bgave\s*(?:rs\.?|₹)?\s*\d+/i.test(lower) ||
+        /\b\d+\s*(?:rupees|rs)?\s*cash\b/i.test(lower));
 
     if (isPartialOrKhataSpeech) {
       const paidMatch =
-        lower.match(/(?:paid|paying|pay|given|cash|upi|rs\.?|₹)\s*(\d+)/i) ||
+        lower.match(/(?:paid|paying|pay|given|gave|scanned|scan|cash|upi|rs\.?|₹)\s*(\d+)/i) ||
         lower.match(/(\d+)\s*(?:rupees|rs|paid|cash|upi)/i);
-      const rawPaid = paidMatch
-        ? Math.min(draft.total, Math.max(0, parseInt(paidMatch[1], 10)))
-        : lower.includes('full khata') || lower.includes('all in khata')
+      const isCashMentioned = lower.includes('cash') || lower.includes('change');
+      const wantsKhataWithQr =
+        (lower.includes('khata') || lower.includes('remaining')) &&
+        (lower.includes('with qr') || lower.includes('qr'));
+      const tendered = paidMatch ? Math.max(0, parseInt(paidMatch[1], 10)) : undefined;
+
+      if (tendered !== undefined && tendered > draft.total && isCashMentioned) {
+        const cashChange = tendered - draft.total;
+        draft.paymentMethod = 'cash';
+        draft.status = 'awaiting_customer_confirmation';
+        const next = recalcDraft(draft, shops);
+        return {
+          draft: next,
+          actionHint: 'partial_spot_payment',
+          spokenPaidAmount: draft.total,
+          cashTendered: tendered,
+          paymentMethodHint: 'cash',
+          langCode,
+          replyEn: `Cash received: ₹${tendered} for ₹${next.total} bill. Return cash change: ₹${cashChange}. Ready to confirm QR bill.`,
+          replyTe: `₹${next.total} బిల్లుకు ₹${tendered} నగదు వచ్చింది. కస్టమర్‌కు ఇవ్వాల్సిన చిల్లర: ₹${cashChange}.`,
+          replyHi: `₹${next.total} बिल के लिए ₹${tendered} नकद प्राप्त हुए। वापस करने का छुट्टा: ₹${cashChange}।`,
+          ttsText: `Received ${tendered} rupees cash. Return ${cashChange} rupees change.`,
+        };
+      }
+
+      const rawPaid =
+        tendered !== undefined
+          ? Math.min(draft.total, tendered)
+          : lower.includes('full khata') || lower.includes('all in khata')
           ? 0
-          : Math.max(0, Math.floor(draft.total / 2));
-      const remKhata = Math.max(0, draft.total - rawPaid);
+          : undefined;
+      const effectivePaid = rawPaid ?? 0;
+      const remKhata = Math.max(0, draft.total - effectivePaid);
+      draft.paymentMethod = isCashMentioned ? 'cash' : 'upi';
       draft.status = 'awaiting_customer_confirmation';
       const next = recalcDraft(draft, shops);
       return {
         draft: next,
         actionHint: 'partial_spot_payment',
         spokenPaidAmount: rawPaid,
+        paymentMethodHint: isCashMentioned ? 'cash' : 'upi',
+        finalizeWithKhataQr: wantsKhataWithQr,
         langCode,
-        replyEn: `Prepared payment split for ${next.customerName}: Paying ₹${rawPaid} on the spot & moving remaining ₹${remKhata} to ${next.customerName}'s Khata with a unique Khata QR.`,
-        replyTe: `${next.customerName} బిల్లు: ఇప్పుడు ₹${rawPaid} చెల్లింపు, మిగిలిన ₹${remKhata} వారి ఖాతాలో ప్రత్యేక QR కోడ్‌తో నమోదు సిద్ధంగా ఉంది.`,
-        replyHi: `${next.customerName} बिल विभाजन: अभी ₹${rawPaid} भुगतान और शेष ₹${remKhata} उनके खाता बही में यूनिक QR कोड के साथ तैयार है।`,
-        ttsText: `Paying ${rawPaid} rupees now. Remaining ${remKhata} rupees will go to ${next.customerName} Khata with unique QR code.`,
+        replyEn:
+          rawPaid !== undefined
+            ? `Recorded ₹${effectivePaid} ${isCashMentioned ? 'cash' : 'QR scan'} payment for ${next.customerName}. Remaining ₹${remKhata} added to ${next.customerName}'s Khata with a unique Khata QR.`
+            : `Adding remaining balance to ${next.customerName}'s Khata with a unique Khata QR code.`,
+        replyTe:
+          rawPaid !== undefined
+            ? `${next.customerName}: ₹${effectivePaid} చెల్లింపు, మిగిలిన ₹${remKhata} ఖాతాలోకి ప్రత్యేక QR తో నమోదు.`
+            : `${next.customerName} ఖాతాలోకి మిగిలిన బాకీని ప్రత్యేక QR కోడ్‌తో చేరుస్తున్నాము.`,
+        replyHi:
+          rawPaid !== undefined
+            ? `${next.customerName}: ₹${effectivePaid} भुगतान, शेष ₹${remKhata} खाते में यूनिक QR के साथ।`
+            : `${next.customerName} के खाते में शेष राशि यूनिक QR कोड के साथ जोड़ी जा रही है।`,
+        ttsText:
+          rawPaid !== undefined
+            ? `Paid ${effectivePaid} rupees. Remaining ${remKhata} rupees going to ${next.customerName} Khata with unique QR.`
+            : `Adding remaining balance to ${next.customerName} Khata with unique QR code.`,
       };
     }
 
@@ -871,7 +969,7 @@ class UnifiedVoiceEngine {
       const lowStockWarnings: string[] = [];
 
       for (const req of parsedRequests) {
-        const match = this.findCatalogMatch(shopInventory, req.canonicalName);
+        const match = this.findCatalogMatch(shopInventory, req.canonicalName, req.unit);
         if (!match) {
           missingNow.push(req.canonicalName);
           continue;
@@ -921,6 +1019,26 @@ class UnifiedVoiceEngine {
 
       draft.missingItems = missingNow;
       const next = recalcDraft(draft, shops);
+
+      // Direct booking phrase with named shop: e.g. "I want to book 4 kg rice from Sri Balaji Kirana and General Stores"
+      const isDirectBookWithShop =
+        (Boolean(shopMatch.exactShop) || selectedShopExplicitly) &&
+        next.items.length > 0 &&
+        /\b(?:book|booking|reserve)\b/i.test(lower);
+
+      if (isDirectBookWithShop) {
+        next.status = 'confirmed';
+        return {
+          draft: next,
+          detectedShop: shopJustChanged ? activeShop : null,
+          actionHint: 'direct_book_with_qr',
+          langCode,
+          replyEn: `Booked ${addedOrUpdated.join(', ')} from ${activeShop.name} (Total: ₹${next.total}). Showing your QR bill below.`,
+          replyTe: `${activeShop.name} నుండి ${addedOrUpdated.join(', ')} బుక్ చేయబడింది (మొత్తం ₹${next.total}). మీ QR బిల్లు క్రింద ఉంది.`,
+          replyHi: `${activeShop.name} से ${addedOrUpdated.join(', ')} बुक हो गया है (कुल ₹${next.total})। आपका QR बिल नीचे है।`,
+          ttsText: `Booked from ${activeShop.name} for ${next.total} rupees. Showing your QR bill.`,
+        };
+      }
 
       const parts: string[] = [];
       if (addedOrUpdated.length > 0) {
@@ -996,6 +1114,8 @@ class UnifiedVoiceEngine {
       draft,
       actionHint: 'qa_response',
       langCode,
+      availableShopResults: qa.availableShopResults,
+      requestedProducts: qa.requestedProducts,
       replyEn: qa.answer,
       replyTe: qa.answer,
       replyHi: qa.answer,
