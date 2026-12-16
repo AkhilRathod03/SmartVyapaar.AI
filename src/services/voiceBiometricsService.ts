@@ -965,20 +965,24 @@ class VoiceBiometricsService {
     ]);
     if (acceptPos !== -1) stageHits.push({ pos: acceptPos, intent: 'accept_order' });
 
-    const packPos = findEarliest([
-      'for packing', 'minutes packing', 'mins packing', 'start preparing', 'start packing',
-      'preparing', 'packing', 'pack chestunna', 'pack kar raha',
-      'ప్యాకింగ్', 'ప్యాక్ చేస్తున్నా', 'पैकिंग', 'पैक कर रहा',
-    ]);
-    if (packPos !== -1) stageHits.push({ pos: packPos, intent: 'start_preparing' });
-
     const readyPos = findEarliest([
+      'packing completed', 'packing complete', 'packing done', 'finished packing', 'done packing',
       'ready for handover', 'ready for pickup', 'order ready', 'packed',
       'back cheshna', 'pack cheshna', 'pack aipoindi', 'pack ayipoyindi',
-      'ready undi', 'ready hai', 'pack ho gaya',
+      'ready undi', 'ready hai', 'pack ho gaya', 'packing ho gayi',
       'ప్యాక్ చేసేశాను', 'ప్యాకింగ్ అయిపోయింది', 'రెడీ', 'तैयार', 'पैक हो गया',
     ]);
     if (readyPos !== -1) stageHits.push({ pos: readyPos, intent: 'ready_for_handover' });
+
+    const packPos =
+      readyPos === -1
+        ? findEarliest([
+            'for packing', 'minutes packing', 'mins packing', 'start preparing', 'start packing',
+            'preparing', 'packing', 'pack chestunna', 'pack kar raha',
+            'ప్యాకింగ్', 'ప్యాక్ చేస్తున్నా', 'पैकिंग', 'पैक कर रहा',
+          ])
+        : -1;
+    if (packPos !== -1) stageHits.push({ pos: packPos, intent: 'start_preparing' });
 
     const waitingPos = findEarliest([
       'waiting for delivery partner', 'waiting for partner', 'waiting partner',

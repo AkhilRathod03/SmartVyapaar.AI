@@ -29,6 +29,8 @@ import { qrService } from '../../services/qrService';
 import { pdfService } from '../../services/pdfService';
 import { Order, OrderStatus, DeliveryPartner } from '../../types';
 import { useLanguage } from '../../context/LanguageContext';
+import { OrdersVoiceControlBar } from '../../components/shopkeeper/OrdersVoiceControlBar';
+import { OrderVoiceExecutionResult } from '../../services/orderVoiceService';
 
 export const OrdersManagement: React.FC = () => {
   const shop = storage.getShopById('shop-1') || storage.getShops()[0];
@@ -42,6 +44,7 @@ export const OrdersManagement: React.FC = () => {
 
   // Active section tab: 'new' | 'active' | 'completed'
   const [activeTab, setActiveTab] = useState<'new' | 'active' | 'completed'>('new');
+  const [focusedOrderId, setFocusedOrderId] = useState<string | null>(null);
 
   // Archive filters
   const [dateFilter, setDateFilter] = useState<'today' | 'yesterday' | 'week' | 'month' | 'all'>('today');
@@ -128,7 +131,13 @@ export const OrdersManagement: React.FC = () => {
 
       // Date filtering
       if (dateFilter === 'today') {
-        return order.createdAt.toLowerCase().includes('today') || order.completedAt?.toLowerCase().includes('today');
+        const created = order.createdAt.toLowerCase();
+        const completed = (order.completedAt || '').toLowerCase();
+        return (
+          created.includes('today') ||
+          created.includes('just now') ||
+          completed.includes('today')
+        );
       }
       if (dateFilter === 'yesterday') {
         return order.createdAt.toLowerCase().includes('yesterday') || order.completedAt?.toLowerCase().includes('yesterday');
@@ -289,6 +298,25 @@ export const OrdersManagement: React.FC = () => {
         </button>
       </div>
 
+      {/* Continuous AI Voice Control Bar */}
+      <OrdersVoiceControlBar
+        shopId={shop.id}
+        activeTab={activeTab}
+        focusedOrderId={focusedOrderId}
+        defaultLang={language}
+        onTabChange={setActiveTab}
+        onOrderUpdated={(result: OrderVoiceExecutionResult) => {
+          setOrders(storage.getOrders(shop.id));
+          setDeliveryPartners(storage.getDeliveryPartners());
+          if (result.order) {
+            setFocusedOrderId(result.order.id);
+          }
+          if (result.recommendedTab) {
+            setActiveTab(result.recommendedTab);
+          }
+        }}
+      />
+
       {/* 3 STRICTLY SEPARATE SECTIONS TABS */}
       <div className="flex flex-wrap items-center gap-2 p-1.5 bg-slate-200/80 rounded-2xl border border-slate-300">
         {/* TAB 1: NEW ORDERS */}
@@ -392,7 +420,12 @@ export const OrdersManagement: React.FC = () => {
               {newOrders.map((order) => (
                 <div
                   key={order.id}
-                  className="bg-white rounded-3xl p-6 border-2 border-amber-400 shadow-md ring-4 ring-amber-100 transition space-y-4"
+                  onClick={() => setFocusedOrderId(order.id)}
+                  className={`bg-white rounded-3xl p-6 border-2 shadow-md transition space-y-4 ${
+                    focusedOrderId === order.id
+                      ? 'border-emerald-500 ring-4 ring-emerald-100'
+                      : 'border-amber-400 ring-4 ring-amber-100'
+                  }`}
                 >
                   {/* Order Top Banner */}
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-100">
@@ -525,7 +558,8 @@ export const OrdersManagement: React.FC = () => {
               {activeOrders.map((order) => {
                 const isPreparing = order.status === 'preparing';
                 const isAccepted = order.status === 'shop_accepted';
-                const isReady = order.status === 'ready';
+                const isWaitingForPartner = order.status === 'waiting_for_partner';
+                const isReady = order.status === 'ready' || isWaitingForPartner;
                 const isPartnerAssigned = order.status === 'partner_assigned';
                 const isOutForDelivery = order.status === 'out_for_delivery';
 
@@ -538,7 +572,12 @@ export const OrdersManagement: React.FC = () => {
                 return (
                   <div
                     key={order.id}
-                    className="bg-white rounded-3xl p-6 border border-slate-200 shadow-sm hover:shadow-md transition space-y-5"
+                    onClick={() => setFocusedOrderId(order.id)}
+                    className={`bg-white rounded-3xl p-6 border shadow-sm hover:shadow-md transition space-y-5 ${
+                      focusedOrderId === order.id
+                        ? 'border-emerald-500 ring-2 ring-emerald-200'
+                        : 'border-slate-200'
+                    }`}
                   >
                     {/* Header Row */}
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">

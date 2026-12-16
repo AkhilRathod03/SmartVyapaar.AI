@@ -782,6 +782,9 @@ class StorageService {
             verifiedSpeaker: voiceMeta.verifiedByVoice,
           });
         }
+        if (order.deliveryPartner?.partnerId) {
+          this.updatePartnerStatus(order.deliveryPartner.partnerId, 'available');
+        }
         updated = {
           ...order,
           status: 'completed',
@@ -789,8 +792,9 @@ class StorageService {
           paymentVerified: true,
           paidAmount: order.paidAmount ?? order.total,
           deliveredAt: nowTime,
-          completedAt: nowTime,
+          completedAt: `Today, ${nowTime}`,
           estimatedTime: 'Handed over to customer ✅',
+          qrReference: order.qrReference || `IMPULX-${order.orderNumber}-VERIFIED`,
           statusHistory: history,
           voiceLog,
           lastUpdatedStatus: nowTime,
@@ -860,7 +864,7 @@ class StorageService {
           paymentStatus: 'completed',
           paymentVerified: true,
           paidAmount: order.total,
-          completedAt: nowTime,
+          completedAt: `Today, ${nowTime}`,
           deliveredAt: nowTime,
           estimatedTime: 'Order Delivered / Received ✅',
           qrReference: order.qrReference || `IMPULX-${order.orderNumber}-VERIFIED`,
