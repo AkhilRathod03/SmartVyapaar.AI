@@ -18,10 +18,12 @@ import {
   CreditCard,
   QrCode,
   BookOpen,
+  UserCheck,
 } from 'lucide-react';
-import { InvoiceRecord, Order, Shop, UnifiedDraftBill } from '../../types';
+import { Customer, InvoiceRecord, Order, Shop, UnifiedDraftBill } from '../../types';
 import { pdfService } from '../../services/pdfService';
 import { qrService } from '../../services/qrService';
+import { storage } from '../../services/storageService';
 
 export interface SpotBillConfirmationResult {
   mode: 'mode_a' | 'mode_b';
@@ -39,8 +41,10 @@ interface UnifiedDraftBillCardProps {
   draft: UnifiedDraftBill;
   shop: Shop;
   billAccepted?: boolean;
+  spokenPaidPreset?: number | null;
   onAcceptTotalBill?: () => void;
   onResetBillAcceptance?: () => void;
+  onChangeCustomer?: (customerId: string, customerName: string, customerPhone: string) => void;
   onUpdateQuantity: (index: number, delta: number) => void;
   onRemoveItem: (index: number) => void;
   onChangeOrderType: (orderType: 'delivery' | 'pickup') => void;
@@ -61,8 +65,10 @@ export const UnifiedDraftBillCard: React.FC<UnifiedDraftBillCardProps> = ({
   draft,
   shop,
   billAccepted = false,
+  spokenPaidPreset,
   onAcceptTotalBill,
   onResetBillAcceptance,
+  onChangeCustomer,
   onUpdateQuantity,
   onRemoveItem,
   onChangeOrderType,
@@ -83,6 +89,21 @@ export const UnifiedDraftBillCard: React.FC<UnifiedDraftBillCardProps> = ({
   const [partialAmountInput, setPartialAmountInput] = useState<string>('');
   const [spotQrDataUrl, setSpotQrDataUrl] = useState<string>('');
   const [shareCopied, setShareCopied] = useState(false);
+  const customers: Customer[] = storage.getCustomers();
+
+  useEffect(() => {
+    if (spokenPaidPreset !== undefined && spokenPaidPreset !== null) {
+      if (spokenPaidPreset <= 0) {
+        setSpotPayMode('khata');
+        setPartialAmountInput('0');
+      } else if (spokenPaidPreset < draft.total) {
+        setSpotPayMode('partial');
+        setPartialAmountInput(String(spokenPaidPreset));
+      } else {
+        setSpotPayMode('full');
+      }
+    }
+  }, [spokenPaidPreset, draft.total]);
 
   const effectivePaidNow =
     spotPayMode === 'full'
@@ -229,7 +250,8 @@ export const UnifiedDraftBillCard: React.FC<UnifiedDraftBillCardProps> = ({
                 <span>Unique Khata Balance QR</span>
               </span>
               <p className="text-purple-100 leading-snug">
-                Remaining <strong>₹{actualRemaining}</strong> added to Customer Khata. Scan to view & settle balance.
+                Remaining <strong>₹{actualRemaining}</strong> added to{' '}
+                <strong>{order.customerName}'s</strong> Khata. Scan to view &amp; settle balance.
               </p>
               {khataQrReference && (
                 <span className="text-[10px] font-bold text-purple-300 block">
@@ -329,6 +351,31 @@ export const UnifiedDraftBillCard: React.FC<UnifiedDraftBillCardProps> = ({
         </div>
 
         <div className="p-3.5 space-y-3">
+          {/* Particular Customer Selector (so unpaid remainder goes to THIS customer's Khata) */}
+          {onChangeCustomer && customers.length > 0 && (
+            <div className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-[10px] font-bold text-slate-300 shrink-0">
+                <UserCheck className="w-3.5 h-3.5 text-purple-400" />
+                <span>Khata Account:</span>
+              </div>
+              <select
+                value={draft.customerId || customers[0].id}
+                onChange={(e) => {
+                  const picked = customers.find((c) => c.id === e.target.value);
+                  if (picked) onChangeCustomer(picked.id, picked.name, picked.phone);
+                }}
+                className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-[11px] font-bold text-white focus:outline-none focus:ring-1 focus:ring-purple-400 cursor-pointer"
+                aria-label="Select customer for Khata"
+              >
+                {customers.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name} ({c.phone}) • Existing Khata: ₹{c.khataBalance}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           {/* Spot Payment Mode Selector: Full / Partial / Full Khata */}
           <div className="space-y-1.5">
             <span className="text-[10px] font-bold text-slate-400 uppercase block">
@@ -481,6 +528,30 @@ export const UnifiedDraftBillCard: React.FC<UnifiedDraftBillCardProps> = ({
 
       {/* Items Table */}
       <div className="p-3 space-y-2.5">
+        {onChangeCustomer && customers.length > 0 && (
+          <div className="p-2 rounded-xl bg-slate-950/70 border border-slate-800 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-[10px] font-bold text-slate-300 shrink-0">
+              <UserCheck className="w-3.5 h-3.5 text-emerald-400" />
+              <span>Customer:</span>
+            </div>
+            <select
+              value={draft.customerId || customers[0].id}
+              onChange={(e) => {
+                const picked = customers.find((c) => c.id === e.target.value);
+                if (picked) onChangeCustomer(picked.id, picked.name, picked.phone);
+              }}
+              className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-[11px] font-bold text-white focus:outline-none focus:ring-1 focus:ring-emerald-400 cursor-pointer"
+              aria-label="Select Customer"
+            >
+              {customers.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name} (Khata Due: ₹{c.khataBalance})
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
         {draft.items.length > 0 && (
           <div className="rounded-xl bg-slate-950/60 border border-slate-800 overflow-hidden">
             <div className="grid grid-cols-12 px-2.5 py-1.5 text-[10px] font-bold text-slate-400 border-b border-slate-800 uppercase">

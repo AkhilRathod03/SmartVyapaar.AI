@@ -374,6 +374,7 @@ export interface UnifiedDraftBill {
   deliveryFee: number;
   total: number;
   orderType: 'delivery' | 'pickup';
+  customerId?: string;
   customerName: string;
   customerPhone: string;
   deliveryAddress: string;
