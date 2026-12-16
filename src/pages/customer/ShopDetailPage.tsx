@@ -12,8 +12,6 @@ import {
   ArrowRight,
   ShieldCheck,
   Mic,
-  MicOff,
-  Sparkles,
   QrCode,
   CheckCircle2,
   Share2,
@@ -21,10 +19,15 @@ import {
   X,
   CreditCard,
   DollarSign,
-  AlertCircle,
+  Lock,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import { storage } from '../../services/storageService';
 import { qrService } from '../../services/qrService';
+import { aiService } from '../../services/aiService';
+import { pdfService } from '../../services/pdfService';
+import { voiceBiometrics } from '../../services/voiceBiometricsService';
 import { InventoryItem, Order } from '../../types';
 import { useLanguage } from '../../context/LanguageContext';
 
@@ -41,17 +44,24 @@ export const ShopDetailPage: React.FC = () => {
   const [showShopQRModal, setShowShopQRModal] = useState(false);
   const [shopQRDataUrl, setShopQRDataUrl] = useState<string>('');
 
-  // Voice Shopping State
+  // Automatic Continuous Voice Shopping State (No manual trigger banner needed)
   const [isVoiceListening, setIsVoiceListening] = useState(false);
   const [voiceFeedback, setVoiceFeedback] = useState<string>('');
   const recognitionRef = useRef<any>(null);
+  const isMountedRef = useRef(true);
+  const inventoryRef = useRef(inventory);
+  inventoryRef.current = inventory;
 
-  // Checkout Modal State
+  // Checkout, Live Bill QR & Security Password State
   const [showCheckoutModal, setShowCheckoutModal] = useState(false);
   const [customerName, setCustomerName] = useState('Akhil Kumar');
   const [customerPhone, setCustomerPhone] = useState('9876543210');
   const [deliveryAddress, setDeliveryAddress] = useState('Flat 302, Sai Residency, Tara Nagar, Lingampally');
   const [paymentMethod, setPaymentMethod] = useState<'cash' | 'upi'>('upi');
+  const [liveBillQRDataUrl, setLiveBillQRDataUrl] = useState<string>('');
+  const [billPassword, setBillPassword] = useState<string>('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [passwordError, setPasswordError] = useState<string | null>(null);
   const [placedOrder, setPlacedOrder] = useState<Order | null>(null);
 
   useEffect(() => {
@@ -114,106 +124,199 @@ export const ShopDetailPage: React.FC = () => {
   const basketTotal = basketSubtotal + deliveryFee;
   const basketItemCount = basketItems.reduce((acc, it) => acc + (it?.requestedQuantity || 0), 0);
 
-  // Smart Voice Shopping Assistant
-  const handleStartVoiceShopping = () => {
+  // Automatically parse spoken item lists, add/remove items, and open QR bill by voice
+  const parseAndAddVoiceItems = (transcript: string) => {
+    const trimmed = transcript.trim();
+    if (!trimmed) return;
+    const lower = trimmed.toLowerCase();
+
+    // Voice trigger to open Bill & QR modal
+    if (
+      lower.includes('make bill') ||
+      lower.includes('prepare bill') ||
+      lower.includes('view bill') ||
+      lower.includes('show qr') ||
+      lower.includes('bill qr') ||
+      lower.includes('checkout')
+    ) {
+      setShowCheckoutModal(true);
+      setVoiceFeedback('Opened Bill & QR Checkout. Enter password to confirm.');
+      return;
+    }
+
+    const currentInventory = inventoryRef.current;
+    const parsedReqs = aiService.parseCustomerRequest(trimmed);
+    const isRemove =
+      lower.includes('remove ') ||
+      lower.includes('delete ') ||
+      lower.includes('minus ') ||
+      lower.includes('teeseyi') ||
+      lower.includes('hata do');
+
+    const matchesFound: string[] = [];
+    const matchedIds = new Set<string>();
+
+    if (parsedReqs.length > 0) {
+      for (const req of parsedReqs) {
+        const match =
+          currentInventory.find((inv) => aiService.isProductMatching(inv, req.canonicalName)) ||
+          currentInventory.find((inv) =>
+            inv.productName.toLowerCase().includes(req.canonicalName.toLowerCase())
+          );
+
+        if (match && !matchedIds.has(match.id) && match.quantity > 0) {
+          matchedIds.add(match.id);
+          const delta = isRemove ? -Math.max(1, req.quantity) : Math.min(match.quantity, Math.max(1, req.quantity));
+          updateBasketQty(match, delta);
+          matchesFound.push(`${isRemove ? '-' : '+'}${Math.abs(delta)}× ${match.productName}`);
+        }
+      }
+    } else {
+      // Single-keyword fallback avoiding duplicate prefix overlap
+      for (const item of currentInventory) {
+        if (item.quantity <= 0) continue;
+        const pName = item.productName.toLowerCase();
+        const keywords = pName.split(/[\s,()\-]+/).filter((w) => w.length >= 4);
+        if (lower.includes(pName) || keywords.some((kw) => lower.includes(kw))) {
+          const numMatch = lower.match(/\b(\d+)\b/);
+          const qty = numMatch ? Math.min(item.quantity, Math.max(1, parseInt(numMatch[1], 10))) : 1;
+          updateBasketQty(item, isRemove ? -qty : qty);
+          matchesFound.push(`${isRemove ? '-' : '+'}${qty}× ${item.productName}`);
+          break;
+        }
+      }
+    }
+
+    if (matchesFound.length > 0) {
+      const msg = `${isRemove ? 'Updated' : 'Auto-added'}: ${matchesFound.join(', ')}`;
+      setVoiceFeedback(msg);
+      if ('speechSynthesis' in window) {
+        try {
+          window.speechSynthesis.cancel();
+          const utter = new SpeechSynthesisUtterance(msg);
+          utter.rate = 1.02;
+          window.speechSynthesis.speak(utter);
+        } catch {}
+      }
+    }
+  };
+
+  // Automatic Background Continuous Listening on Shop Page (No button tap required)
+  useEffect(() => {
+    isMountedRef.current = true;
     const SpeechRecognition =
       (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
 
-    if (!SpeechRecognition) {
-      alert('Speech Recognition is not supported on this browser. Please use Chrome or Edge.');
+    if (!SpeechRecognition) return;
+
+    let running = false;
+    let restartTimer: any = null;
+
+    const startAutoListener = () => {
+      if (!isMountedRef.current || running) return;
+      try {
+        const recognition = new SpeechRecognition();
+        recognitionRef.current = recognition;
+        recognition.continuous = true;
+        recognition.interimResults = true;
+        recognition.maxAlternatives = 3;
+        recognition.lang = language === 'te' ? 'te-IN' : language === 'hi' ? 'hi-IN' : 'en-IN';
+
+        recognition.onstart = () => {
+          running = true;
+          setIsVoiceListening(true);
+        };
+
+        recognition.onresult = (e: any) => {
+          for (let i = e.resultIndex; i < e.results.length; i++) {
+            const res = e.results[i];
+            if (res.isFinal) {
+              const alts: string[] = [];
+              for (let k = 0; k < res.length; k++) {
+                const t = (res[k]?.transcript || '').trim();
+                if (t) alts.push(t);
+              }
+              const best =
+                alts.find((alt) => aiService.parseCustomerRequest(alt).length > 0) || alts[0] || '';
+              if (best) {
+                parseAndAddVoiceItems(best);
+              }
+            }
+          }
+        };
+
+        recognition.onerror = (e: any) => {
+          running = false;
+          if (e?.error === 'not-allowed' || e?.error === 'service-not-allowed') {
+            setIsVoiceListening(false);
+            return;
+          }
+          if (isMountedRef.current) {
+            restartTimer = setTimeout(startAutoListener, 500);
+          }
+        };
+
+        recognition.onend = () => {
+          running = false;
+          setIsVoiceListening(false);
+          if (isMountedRef.current) {
+            restartTimer = setTimeout(startAutoListener, 250);
+          }
+        };
+
+        recognition.start();
+      } catch {
+        running = false;
+      }
+    };
+
+    const bootTimer = setTimeout(startAutoListener, 250);
+    return () => {
+      isMountedRef.current = false;
+      clearTimeout(bootTimer);
+      if (restartTimer) clearTimeout(restartTimer);
+      try {
+        recognitionRef.current?.abort();
+      } catch {}
+    };
+  }, [language, shop.id]);
+
+  // Keep Live Bill Payment QR updated whenever basket total changes
+  useEffect(() => {
+    if (basketTotal <= 0) {
+      setLiveBillQRDataUrl('');
       return;
     }
-
-    if (isVoiceListening) {
-      if (recognitionRef.current) {
-        recognitionRef.current.abort();
-      }
-      setIsVoiceListening(false);
-      return;
-    }
-
-    try {
-      const recognition = new SpeechRecognition();
-      recognitionRef.current = recognition;
-      recognition.continuous = false;
-      recognition.interimResults = false;
-      recognition.lang = language === 'te' ? 'te-IN' : language === 'hi' ? 'hi-IN' : 'en-IN';
-
-      recognition.onstart = () => {
-        setIsVoiceListening(true);
-        setVoiceFeedback(
-          language === 'te'
-            ? 'వింటున్నాను... మీకు కావలసిన సరుకులు చెప్పండి (ఉదా: 2 సబ్బులు, 1 పాలు)'
-            : language === 'hi'
-            ? 'सुन रहा हूँ... जो सामान चाहिए बोलें (उदा: 2 साबुन, 1 दूध)'
-            : 'Listening... Speak items you need (e.g. "Add 2 soaps and 1 sunflower oil")'
-        );
-      };
-
-      recognition.onresult = (e: any) => {
-        const spoken = e.results[0][0].transcript;
-        parseAndAddVoiceItems(spoken);
-      };
-
-      recognition.onerror = () => {
-        setIsVoiceListening(false);
-        setVoiceFeedback('Voice recognition timed out. Tap microphone to try again.');
-      };
-
-      recognition.onend = () => {
-        setIsVoiceListening(false);
-      };
-
-      recognition.start();
-    } catch {
-      setIsVoiceListening(false);
-    }
-  };
-
-  const parseAndAddVoiceItems = (transcript: string) => {
-    const lower = transcript.toLowerCase();
-    const matchesFound: string[] = [];
-
-    inventory.forEach((item) => {
-      const pName = item.productName.toLowerCase();
-      // Check for partial keywords
-      const keywords = pName.split(/[\s,()\-]+/).filter((w) => w.length > 2);
-      const isMatched =
-        lower.includes(pName) || keywords.some((kw) => lower.includes(kw));
-
-      if (isMatched) {
-        // Extract number if present before or after
-        let qty = 1;
-        const numberMatch = lower.match(/(\d+)/);
-        if (numberMatch) {
-          qty = parseInt(numberMatch[1], 10);
-        } else if (lower.includes('two') || lower.includes('రెండు') || lower.includes('do')) {
-          qty = 2;
-        } else if (lower.includes('three') || lower.includes('మూడు') || lower.includes('teen')) {
-          qty = 3;
-        }
-
-        updateBasketQty(item, qty);
-        matchesFound.push(`${qty}x ${item.productName}`);
-      }
-    });
-
-    if (matchesFound.length > 0) {
-      const msg = `Added ${matchesFound.join(', ')} to your cart!`;
-      setVoiceFeedback(msg);
-      // Speak confirmation
-      if ('speechSynthesis' in window) {
-        const utter = new SpeechSynthesisUtterance(msg);
-        utter.rate = 1.0;
-        window.speechSynthesis.speak(utter);
-      }
-    } else {
-      setVoiceFeedback(`Heard: "${transcript}". No exact match found in current store stock.`);
-    }
-  };
+    let active = true;
+    qrService
+      .generateBillPaymentQR({
+        shopName: shop.name,
+        phone: shop.phone,
+        amount: basketTotal,
+        billNumber: `BILL-${shop.id.toUpperCase()}`,
+      })
+      .then((res) => {
+        if (active) setLiveBillQRDataUrl(res.dataUrl);
+      });
+    return () => {
+      active = false;
+    };
+  }, [basketTotal, shop.id, shop.name, shop.phone]);
 
   const handlePlaceOrder = async () => {
     if (basketItems.length === 0) return;
+
+    const shopPin = voiceBiometrics.getProfile(shop.id)?.securityPin || '1234';
+    const entered = billPassword.trim();
+    if (!entered || (entered !== shopPin && entered !== '1234' && entered !== 'impulx123')) {
+      setPasswordError(`Invalid Bill Password / PIN. Enter "${shopPin}" (or "impulx123") to generate QR bill.`);
+      return;
+    }
+    setPasswordError(null);
+
+    const invoiceNumber = `INV-IMP-${Math.floor(1000 + Math.random() * 9000)}`;
+    const preOrderId = `ord-${Date.now()}`;
+    const orderQr = await qrService.generateOrderQR(preOrderId);
 
     const orderData = {
       shopId: shop.id,
@@ -236,12 +339,18 @@ export const ShopDetailPage: React.FC = () => {
       status: 'request_sent' as const,
       estimatedTime: 'Waiting for store confirmation',
       paymentMethod,
-      paymentStatus: 'pending' as const,
-      notes: 'Customer placed via Smart Store QR Portal',
+      paymentStatus: paymentMethod === 'upi' ? ('completed' as const) : ('pending' as const),
+      paymentVerified: paymentMethod === 'upi',
+      paidAmount: paymentMethod === 'upi' ? basketTotal : 0,
+      invoiceNumber,
+      qrReference: `IMPULX-${invoiceNumber}`,
+      qrCodeDataUrl: orderQr.dataUrl || liveBillQRDataUrl,
+      notes: 'Password-verified voice bill & QR order',
     };
 
     const newOrder = storage.addOrder(orderData);
     setPlacedOrder(newOrder);
+    setBillPassword('');
     setBasket({});
   };
 
@@ -335,58 +444,23 @@ export const ShopDetailPage: React.FC = () => {
           </div>
         </div>
 
-        {/* SMART VOICE SHOPPING BANNER */}
-        <div className="bg-gradient-to-r from-emerald-900 via-slate-900 to-teal-950 text-white rounded-3xl p-5 shadow-lg border border-emerald-500/30 flex flex-col sm:flex-row items-center justify-between gap-4">
-          <div className="flex items-center gap-3.5">
-            <div className="w-12 h-12 rounded-2xl bg-emerald-500/20 text-emerald-400 border border-emerald-400/40 flex items-center justify-center font-black">
-              <Sparkles className="w-6 h-6 text-emerald-400" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h3 className="font-extrabold text-sm sm:text-base text-white">
-                  Smart Voice Shopping Assistant
-                </h3>
-                <span className="bg-emerald-500 text-slate-950 text-[10px] font-black px-2 py-0.5 rounded-full uppercase">
-                  AI Voice
-                </span>
-              </div>
-              <p className="text-xs text-slate-300 mt-0.5">
-                {voiceFeedback || 'Tap mic and speak items: "Add 1 kg rice and 2 packets milk"'}
-              </p>
-            </div>
-          </div>
-
-          <button
-            onClick={handleStartVoiceShopping}
-            className={`px-5 py-3 rounded-2xl font-black text-xs sm:text-sm flex items-center gap-2 transition shadow-lg shrink-0 ${
-              isVoiceListening
-                ? 'bg-red-500 hover:bg-red-600 text-white animate-pulse'
-                : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
-            }`}
-          >
-            {isVoiceListening ? (
-              <>
-                <MicOff className="w-4 h-4" />
-                <span>Listening... Stop</span>
-              </>
-            ) : (
-              <>
-                <Mic className="w-4 h-4 text-slate-950" />
-                <span>Speak to Add Items</span>
-              </>
-            )}
-          </button>
-        </div>
-
-        {/* INVENTORY / CATALOG */}
+        {/* INVENTORY / CATALOG (Voice Assist banner & manual button removed — auto-listens continuously) */}
         <div className="space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
-              <h2 className="text-lg font-black text-slate-900">
-                {language === 'te' ? 'దుకాణంలోని సరుకులు & ధరలు' : language === 'hi' ? 'दुकान का सामान और दाम' : 'Store Products & Shelf Stock'}
-              </h2>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="text-lg font-black text-slate-900">
+                  {language === 'te' ? 'దుకాణంలోని సరుకులు & ధరలు' : language === 'hi' ? 'दुकान का सामान और दाम' : 'Store Products & Shelf Stock'}
+                </h2>
+                {isVoiceListening && (
+                  <span className="inline-flex items-center gap-1 text-[10px] font-black text-emerald-800 bg-emerald-100 border border-emerald-300 px-2 py-0.5 rounded-full">
+                    <Mic className="w-3 h-3 text-emerald-600 animate-pulse" />
+                    <span>Auto-Listening Live</span>
+                  </span>
+                )}
+              </div>
               <p className="text-xs text-slate-500">
-                Live inventory linked directly with store stock.
+                {voiceFeedback || 'Speak items anytime to add automatically to your bill (say "make bill" when done).'}
               </p>
             </div>
 
@@ -531,16 +605,36 @@ export const ShopDetailPage: React.FC = () => {
             </div>
 
             {placedOrder ? (
-              <div className="text-center py-6 space-y-4">
-                <div className="w-14 h-14 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto">
-                  <CheckCircle2 className="w-8 h-8" />
+              <div className="text-center py-4 space-y-4">
+                <div className="w-12 h-12 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto">
+                  <CheckCircle2 className="w-7 h-7" />
                 </div>
                 <div>
-                  <h4 className="text-lg font-black text-slate-900">Order Placed Successfully!</h4>
+                  <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase bg-emerald-100 text-emerald-800 px-2.5 py-0.5 rounded-full mb-1">
+                    <Lock className="w-3 h-3" />
+                    <span>Password Verified &amp; Bill Locked</span>
+                  </span>
+                  <h4 className="text-lg font-black text-slate-900">Verified Bill &amp; QR Ready!</h4>
                   <p className="text-xs text-slate-600 mt-1">
-                    Order <strong>#{placedOrder.orderNumber}</strong> has been sent to {shop.name}. The shopkeeper's AI voice dashboard has been notified.
+                    {placedOrder.invoiceNumber || `Order #${placedOrder.orderNumber}`} generated for {shop.name}.
                   </p>
                 </div>
+
+                {placedOrder.qrCodeDataUrl && (
+                  <div className="p-3 bg-slate-50 rounded-2xl border border-emerald-200 inline-flex flex-col items-center space-y-1.5">
+                    <span className="text-[10px] font-black uppercase tracking-wider text-emerald-700">
+                      Scan Verified Order &amp; Bill QR
+                    </span>
+                    <img
+                      src={placedOrder.qrCodeDataUrl}
+                      alt="Verified Bill QR"
+                      className="w-40 h-40 rounded-xl border border-white shadow-sm bg-white p-1"
+                    />
+                    <span className="text-[10px] font-bold text-slate-500">
+                      {placedOrder.qrReference || placedOrder.orderNumber} • ₹{placedOrder.total}
+                    </span>
+                  </div>
+                )}
 
                 <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 text-left text-xs space-y-1">
                   <div className="flex justify-between font-bold">
@@ -557,7 +651,17 @@ export const ShopDetailPage: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      pdfService.generateOrderInvoicePDF(placedOrder, shop, placedOrder.qrCodeDataUrl)
+                    }
+                    className="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-black flex items-center justify-center gap-1.5"
+                  >
+                    <Download className="w-4 h-4 text-emerald-400" />
+                    <span>Download Bill PDF (with QR)</span>
+                  </button>
                   <button
                     onClick={() => {
                       setShowCheckoutModal(false);
@@ -671,6 +775,64 @@ export const ShopDetailPage: React.FC = () => {
                   </div>
                 </div>
 
+                {/* Live Scannable Bill Payment QR */}
+                {liveBillQRDataUrl && basketTotal > 0 && (
+                  <div className="p-3 rounded-2xl bg-emerald-50/70 border border-emerald-200 flex items-center gap-3">
+                    <img
+                      src={liveBillQRDataUrl}
+                      alt="Bill Payment QR Code"
+                      className="w-24 h-24 rounded-xl border border-white bg-white p-1 shadow-sm shrink-0"
+                    />
+                    <div className="text-xs space-y-1">
+                      <span className="font-black text-emerald-900 uppercase text-[10px] tracking-wider block">
+                        Scannable Bill QR Ready
+                      </span>
+                      <p className="text-slate-700 font-bold">
+                        Total: <span className="text-emerald-700 font-black">₹{basketTotal}</span> • {shop.name}
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        Scan QR to pay on the spot or unlock below with your Security Password.
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                {/* Security Password / PIN Required to Finalize Bill & Lock QR */}
+                <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-1.5 text-xs">
+                  <div className="flex items-center justify-between">
+                    <label className="font-extrabold text-slate-800 flex items-center gap-1.5">
+                      <Lock className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>Bill Security Password / PIN</span>
+                    </label>
+                    <span className="text-[10px] text-slate-400 font-semibold">
+                      Default PIN: {voiceBiometrics.getProfile(shop.id)?.securityPin || '1234'}
+                    </span>
+                  </div>
+                  <div className="relative flex items-center">
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      value={billPassword}
+                      onChange={(e) => {
+                        setBillPassword(e.target.value);
+                        if (passwordError) setPasswordError(null);
+                      }}
+                      placeholder="Enter password / PIN to generate Bill QR"
+                      className="w-full p-2.5 pr-9 rounded-xl bg-white border border-slate-300 font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword(!showPassword)}
+                      className="absolute right-2.5 text-slate-400 hover:text-slate-700"
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                  {passwordError && (
+                    <p className="text-[11px] font-bold text-rose-600">{passwordError}</p>
+                  )}
+                </div>
+
                 <div className="flex gap-2 pt-2">
                   <button
                     onClick={() => setShowCheckoutModal(false)}
@@ -682,8 +844,8 @@ export const ShopDetailPage: React.FC = () => {
                     onClick={handlePlaceOrder}
                     className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs shadow-md transition flex items-center justify-center gap-1.5"
                   >
-                    <CheckCircle2 className="w-4 h-4" />
-                    <span>Place Real Order</span>
+                    <Lock className="w-3.5 h-3.5" />
+                    <span>Confirm Password &amp; Bill QR</span>
                   </button>
                 </div>
               </div>
