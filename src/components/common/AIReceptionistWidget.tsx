@@ -26,18 +26,18 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import { storage } from '../../services/storageService';
 import { pdfService } from '../../services/pdfService';
 import { unifiedVoiceEngine } from '../../services/unifiedVoiceEngine';
-import { voiceBiometrics } from '../../services/voiceBiometricsService';
 import { useLanguage } from '../../context/LanguageContext';
 import {
   ConversationSegment,
-  InvoiceRecord,
   LiveSessionStatus,
-  Order,
   Shop,
   UnifiedDraftBill,
   UnifiedOrderingMode,
 } from '../../types';
-import { UnifiedDraftBillCard } from './UnifiedDraftBillCard';
+import {
+  UnifiedDraftBillCard,
+  SpotBillConfirmationResult,
+} from './UnifiedDraftBillCard';
 
 interface ChatMessage {
   id: string;
@@ -69,7 +69,7 @@ export const AIReceptionistWidget: React.FC = () => {
 
   // Unified Voice & Session States
   const [sessionStatus, setSessionStatus] = useState<LiveSessionStatus>('ready');
-  const [consentGranted, setConsentGranted] = useState(false);
+  const [consentGranted, setConsentGranted] = useState(true);
   const [isListening, setIsListening] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
   const [interimSpeech, setInterimSpeech] = useState('');
@@ -84,12 +84,9 @@ export const AIReceptionistWidget: React.FC = () => {
     unifiedVoiceEngine.createEmptyDraft(selectedShop, isShopkeeperRoute ? 'mode_a' : 'mode_b')
   );
   const [ambiguousShopChoices, setAmbiguousShopChoices] = useState<Shop[]>([]);
+  const [billAccepted, setBillAccepted] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [confirmedResult, setConfirmedResult] = useState<{
-    mode: 'mode_a' | 'mode_b';
-    order: Order;
-    invoice?: InvoiceRecord;
-  } | null>(null);
+  const [confirmedResult, setConfirmedResult] = useState<SpotBillConfirmationResult | null>(null);
   const [showShopkeeperModal, setShowShopkeeperModal] = useState(false);
 
   const [messages, setMessages] = useState<ChatMessage[]>(() => [
@@ -100,8 +97,8 @@ export const AIReceptionistWidget: React.FC = () => {
         language === 'te'
           ? `నమస్కారం! నేను మీ IMPULX AI 24/7 అసిస్టెంట్. ముందుగా షాప్ ఎంచుకొని వాయిస్ లేదా టెక్స్ట్ ద్వారా ఆర్డర్ చేయండి.`
           : language === 'hi'
-          ? `नमस्ते! मैं आपका IMPULX AI 24/7 असिस्टेंट हूँ। अपनी दुकान चुनें और बोलकर या लिखकर ऑर्डर करें।`
-          : `Welcome to IMPULX AI! Select any local shop above, then tap "Speak Your Order" or type what you need.`,
+            ? `नमस्ते! मैं आपका IMPULX AI 24/7 असिस्टेंट हूँ। अपनी दुकान चुनें और बोलकर या लिखकर ऑर्डर करें।`
+            : `Welcome to IMPULX AI! Select any local shop above, then tap "Speak Your Order" or type what you need.`,
       time: 'Just now',
       suggestedActions: [
         { label: '🛒 Order 1kg Rice, 2 Oil, 5 Soaps', action: 'ask', data: 'I need 1 kg rice, 2 litres oil and 5 soaps' },
@@ -115,17 +112,25 @@ export const AIReceptionistWidget: React.FC = () => {
   const recognitionRef = useRef<any>(null);
   const isRecognitionRunningRef = useRef(false);
   const wantListeningRef = useRef(false);
+  const isPausedRef = useRef(false);
+  const isOpenRef = useRef(isOpen);
   const isSpeakingRef = useRef(false);
   const silenceTimerRef = useRef<any>(null);
+  const deferredReplyTimerRef = useRef<any>(null);
+  const processedResultIdxRef = useRef<number>(0);
   const transcriptRef = useRef('');
   const draftRef = useRef(draft);
   const modeRef = useRef(mode);
+  const languageRef = useRef(language);
   const selectedShopExplicitRef = useRef(selectedShopExplicitly);
   const sessionIdempotencyRef = useRef(`idem-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   draftRef.current = draft;
   modeRef.current = mode;
+  languageRef.current = language;
+  isOpenRef.current = isOpen;
+  isPausedRef.current = isPaused;
   selectedShopExplicitRef.current = selectedShopExplicitly;
 
   // Sync shops & inventory when storage updates
@@ -169,15 +174,16 @@ export const AIReceptionistWidget: React.FC = () => {
     return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
   };
 
-  // Switch Mode explicitly
+  // Switch Mode explicitly (preserve permanent live mic seamlessly if active)
   const handleSwitchMode = (nextMode: UnifiedOrderingMode) => {
-    stopVoiceSession();
+    const wasListening = wantListeningRef.current && !isPausedRef.current;
     setMode(nextMode);
+    setBillAccepted(false);
     setConfirmedResult(null);
     sessionIdempotencyRef.current = `idem-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     setDraft(unifiedVoiceEngine.createEmptyDraft(selectedShop, nextMode));
     setSessionSeconds(0);
-    setSessionStatus('ready');
+    setSessionStatus(wasListening ? 'listening' : 'ready');
   };
 
   // Strict Isolated Shop Selection
@@ -186,6 +192,7 @@ export const AIReceptionistWidget: React.FC = () => {
     setSelectedShopExplicitly(true);
     setShowShopPicker(false);
     setAmbiguousShopChoices([]);
+    setBillAccepted(false);
     setConfirmedResult(null);
     sessionIdempotencyRef.current = `idem-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
@@ -197,8 +204,8 @@ export const AIReceptionistWidget: React.FC = () => {
       language === 'te'
         ? `స్వాగతం! ${shop.name} (${shop.locality}) ఎంచుకోబడింది. మీకు ఏ సరుకులు కావాలో చెప్పండి లేదా టైప్ చేయండి.`
         : language === 'hi'
-        ? `स्वागत है! ${shop.name} (${shop.locality}) चुन लिया गया है। आपको क्या ऑर्डर करना है?`
-        : `Welcome! ${shop.name} (${shop.locality}) is selected. What would you like to order?`;
+          ? `स्वागत है! ${shop.name} (${shop.locality}) चुन लिया गया है। आपको क्या ऑर्डर करना है?`
+          : `Welcome! ${shop.name} (${shop.locality}) is selected. What would you like to order?`;
 
     setMessages((prev) => [
       ...prev,
@@ -206,11 +213,175 @@ export const AIReceptionistWidget: React.FC = () => {
     ]);
   };
 
-  // Text-To-Speech Output
+  // Permanent Foreground Speech Recognition + Safety Resume + Watchdog (no repeated tapping)
+  const startSpeechRecognition = useCallback(() => {
+    const SpeechRecognition =
+      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      setSessionStatus('connection_lost');
+      return;
+    }
+
+    if (!isOpenRef.current || !wantListeningRef.current || isPausedRef.current || isSpeakingRef.current) {
+      return;
+    }
+
+    if (isRecognitionRunningRef.current && recognitionRef.current) {
+      return;
+    }
+
+    try {
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.abort();
+        } catch { }
+      }
+
+      processedResultIdxRef.current = 0;
+      const recognition = new SpeechRecognition();
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.maxAlternatives = 3;
+      const activeLang = languageRef.current;
+      recognition.lang = activeLang === 'te' ? 'te-IN' : activeLang === 'hi' ? 'hi-IN' : 'en-IN';
+      recognitionRef.current = recognition;
+
+      recognition.onstart = () => {
+        isRecognitionRunningRef.current = true;
+        processedResultIdxRef.current = 0;
+        setIsListening(true);
+        isPausedRef.current = false;
+        setIsPaused(false);
+        setSessionStatus((prev) =>
+          prev === 'draft_ready' || prev === 'waiting_confirmation' || prev === 'bill_generated'
+            ? prev
+            : 'listening'
+        );
+      };
+
+      recognition.onresult = (event: any) => {
+        if (isSpeakingRef.current) return;
+
+        // If user is speaking continuously, cancel any pending deferred voice confirmation so mic isn't aborted mid-item!
+        if (deferredReplyTimerRef.current) {
+          clearTimeout(deferredReplyTimerRef.current);
+          deferredReplyTimerRef.current = null;
+        }
+
+        let interim = '';
+        const newFinals: string[] = [];
+
+        for (let i = Math.max(event.resultIndex, processedResultIdxRef.current); i < event.results.length; ++i) {
+          const res = event.results[i];
+          if (res.isFinal) {
+            processedResultIdxRef.current = i + 1;
+            const alts: string[] = [];
+            for (let k = 0; k < res.length; k++) {
+              const tAlt = (res[k]?.transcript || '').trim();
+              if (tAlt) alts.push(tAlt);
+            }
+            let bestAlt = alts[0] || '';
+            if (alts.length > 1) {
+              let bestScore = -1;
+              for (const alt of alts) {
+                const probe = unifiedVoiceEngine.processUnifiedInput({
+                  text: alt,
+                  draft: draftRef.current,
+                  language: languageRef.current,
+                  selectedShopExplicitly: selectedShopExplicitRef.current,
+                });
+                const addedCount = probe.draft.items.length - draftRef.current.items.length;
+                const score =
+                  (probe.detectedShop ? 5 : 0) +
+                  (probe.actionHint === 'awaiting_confirmation' ? 8 : 0) +
+                  Math.max(0, addedCount) * 4 +
+                  (probe.actionHint === 'items_updated' ? 3 : 0);
+                if (score > bestScore) {
+                  bestScore = score;
+                  bestAlt = alt;
+                }
+              }
+            }
+            if (bestAlt) newFinals.push(bestAlt);
+          } else {
+            interim += res[0].transcript;
+          }
+        }
+
+        if (newFinals.length > 0) {
+          if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
+          transcriptRef.current = '';
+          setInterimSpeech('');
+          for (const chunk of newFinals) {
+            if (chunk.length > 1) {
+              handleUnifiedSubmission(chunk, true);
+            }
+          }
+          return;
+        }
+
+        const liveInterim = interim.trim();
+        if (liveInterim) {
+          transcriptRef.current = liveInterim;
+          setInterimSpeech(liveInterim);
+
+          // Fallback commit if browser holds an interim segment without finalizing after 1.3s
+          if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
+          silenceTimerRef.current = setTimeout(() => {
+            const committed = transcriptRef.current.trim();
+            transcriptRef.current = '';
+            setInterimSpeech('');
+            if (committed.length > 1) {
+              handleUnifiedSubmission(committed, true);
+            }
+          }, 1300);
+        }
+      };
+
+      recognition.onerror = (e: any) => {
+        isRecognitionRunningRef.current = false;
+        if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+          setSessionStatus('connection_lost');
+          wantListeningRef.current = false;
+          setIsListening(false);
+          return;
+        }
+        // Recover automatically from transient 'no-speech', 'network', 'aborted', or 'audio-capture' blips!
+        if (wantListeningRef.current && !isPausedRef.current && !isSpeakingRef.current && isOpenRef.current) {
+          setTimeout(() => startSpeechRecognition(), 400);
+        }
+      };
+
+      recognition.onend = () => {
+        isRecognitionRunningRef.current = false;
+        if (wantListeningRef.current && !isPausedRef.current && !isSpeakingRef.current && isOpenRef.current) {
+          setTimeout(() => {
+            startSpeechRecognition();
+          }, 120);
+        } else if (!wantListeningRef.current || isPausedRef.current) {
+          setIsListening(false);
+        }
+      };
+
+      recognition.start();
+    } catch {
+      isRecognitionRunningRef.current = false;
+      if (wantListeningRef.current && !isPausedRef.current && isOpenRef.current) {
+        setTimeout(() => startSpeechRecognition(), 500);
+      } else {
+        setSessionStatus('connection_lost');
+      }
+    }
+  }, []);
+
+  // Text-To-Speech Output with guaranteed safety unlock + automatic mic resume
   const speakAI = useCallback(
     (text: string, onEnd?: () => void, targetLangCode?: string) => {
       if (isSoundMuted || !('speechSynthesis' in window)) {
         onEnd?.();
+        if (wantListeningRef.current && !isPausedRef.current && isOpenRef.current) {
+          setTimeout(() => startSpeechRecognition(), 120);
+        }
         return;
       }
       try {
@@ -218,15 +389,17 @@ export const AIReceptionistWidget: React.FC = () => {
         if (recognitionRef.current && isRecognitionRunningRef.current) {
           try {
             recognitionRef.current.abort();
-          } catch {}
+          } catch { }
           isRecognitionRunningRef.current = false;
         }
 
         const utterance = new SpeechSynthesisUtterance(text);
-        const lang = targetLangCode || (language === 'te' ? 'te-IN' : language === 'hi' ? 'hi-IN' : 'en-IN');
+        const lang =
+          targetLangCode ||
+          (languageRef.current === 'te' ? 'te-IN' : languageRef.current === 'hi' ? 'hi-IN' : 'en-IN');
         utterance.lang = lang;
         utterance.volume = speechVolume;
-        utterance.rate = 0.96;
+        utterance.rate = 0.98;
 
         const voices = window.speechSynthesis.getVoices();
         const preferred = voices.find(
@@ -235,160 +408,129 @@ export const AIReceptionistWidget: React.FC = () => {
         if (preferred) utterance.voice = preferred;
 
         isSpeakingRef.current = true;
+        let finished = false;
         const done = () => {
+          if (finished) return;
+          finished = true;
           isSpeakingRef.current = false;
           onEnd?.();
-          if (wantListeningRef.current && !isPaused) {
-            setTimeout(() => startSpeechRecognition(), 220);
+          if (wantListeningRef.current && !isPausedRef.current && isOpenRef.current) {
+            setTimeout(() => startSpeechRecognition(), 180);
           }
         };
         utterance.onend = done;
         utterance.onerror = done;
+
+        // Safety fallback so browser TTS hang never leaves the permanent mic locked
+        const expectedMs = Math.max(1800, (text.length / 8) * 1000 + 1200);
+        setTimeout(done, expectedMs);
+
         window.speechSynthesis.speak(utterance);
       } catch {
         isSpeakingRef.current = false;
         onEnd?.();
+        if (wantListeningRef.current && !isPausedRef.current && isOpenRef.current) {
+          setTimeout(() => startSpeechRecognition(), 200);
+        }
       }
     },
-    [isSoundMuted, language, speechVolume, isPaused]
+    [isSoundMuted, speechVolume, startSpeechRecognition]
   );
-
-  // Foreground Speech Recognition + Optional DSP Monitor
-  const startSpeechRecognition = useCallback(async () => {
-    const SpeechRecognition =
-      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (!SpeechRecognition) {
-      setSessionStatus('connection_lost');
-      return;
-    }
-
-    try {
-      if (typeof navigator !== 'undefined' && Boolean(navigator.mediaDevices) && modeRef.current === 'mode_a') {
-        voiceBiometrics.startAudioMonitor(draftRef.current.shopId);
-      }
-    } catch {}
-
-    try {
-      if (recognitionRef.current) {
-        try {
-          recognitionRef.current.abort();
-        } catch {}
-      }
-
-      const recognition = new SpeechRecognition();
-      recognition.continuous = true;
-      recognition.interimResults = true;
-      recognition.lang = language === 'te' ? 'te-IN' : language === 'hi' ? 'hi-IN' : 'en-IN';
-      recognitionRef.current = recognition;
-
-      recognition.onstart = () => {
-        isRecognitionRunningRef.current = true;
-        setIsListening(true);
-        setIsPaused(false);
-        setSessionStatus('listening');
-      };
-
-      recognition.onresult = (event: any) => {
-        if (isSpeakingRef.current) return;
-        let interim = '';
-        let final = '';
-
-        for (let i = event.resultIndex; i < event.results.length; ++i) {
-          if (event.results[i].isFinal) {
-            final += event.results[i][0].transcript;
-          } else {
-            interim += event.results[i][0].transcript;
-          }
-        }
-
-        const currentText = (final || interim).trim();
-        if (currentText) {
-          transcriptRef.current = currentText;
-          setInterimSpeech(currentText);
-
-          if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
-          silenceTimerRef.current = setTimeout(() => {
-            if (transcriptRef.current.trim().length > 1) {
-              const committed = transcriptRef.current.trim();
-              transcriptRef.current = '';
-              setInterimSpeech('');
-              handleUnifiedSubmission(committed, true);
-            }
-          }, 800);
-        }
-      };
-
-      recognition.onerror = (e: any) => {
-        isRecognitionRunningRef.current = false;
-        if (e.error === 'not-allowed' || e.error === 'network' || e.error === 'audio-capture') {
-          setSessionStatus('connection_lost');
-          wantListeningRef.current = false;
-          setIsListening(false);
-        }
-      };
-
-      recognition.onend = () => {
-        isRecognitionRunningRef.current = false;
-        if (wantListeningRef.current && !isPaused && !isSpeakingRef.current) {
-          setTimeout(() => {
-            if (wantListeningRef.current && !isPaused && !isSpeakingRef.current) {
-              startSpeechRecognition();
-            }
-          }, 180);
-        } else {
-          setIsListening(false);
-        }
-      };
-
-      recognition.start();
-    } catch {
-      setSessionStatus('connection_lost');
-      isRecognitionRunningRef.current = false;
-    }
-  }, [language, isPaused]);
 
   const stopVoiceSession = useCallback(() => {
     wantListeningRef.current = false;
+    isPausedRef.current = false;
     setIsListening(false);
     setIsPaused(false);
     setInterimSpeech('');
     if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
+    if (deferredReplyTimerRef.current) clearTimeout(deferredReplyTimerRef.current);
     if (recognitionRef.current) {
       try {
         recognitionRef.current.abort();
-      } catch {}
+      } catch { }
       recognitionRef.current = null;
     }
-    voiceBiometrics.stopAudioMonitor();
+    isRecognitionRunningRef.current = false;
     setSessionStatus((prev) => (prev === 'listening' ? 'ready' : prev));
   }, []);
 
-  const handleStartLiveVoice = () => {
-    if (mode === 'mode_a' && !consentGranted) {
+  const handleStartLiveVoice = useCallback(() => {
+    if (modeRef.current === 'mode_a' && !consentGranted) {
       return;
     }
     wantListeningRef.current = true;
+    isPausedRef.current = false;
     setIsPaused(false);
     startSpeechRecognition();
-  };
+  }, [consentGranted, startSpeechRecognition]);
 
   const handlePauseListening = () => {
+    isPausedRef.current = true;
     setIsPaused(true);
     wantListeningRef.current = false;
+    if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
+    if (deferredReplyTimerRef.current) clearTimeout(deferredReplyTimerRef.current);
     if (recognitionRef.current) {
       try {
         recognitionRef.current.abort();
-      } catch {}
+      } catch { }
     }
+    isRecognitionRunningRef.current = false;
     setIsListening(false);
     setSessionStatus('ready');
   };
 
   const handleResumeListening = () => {
     wantListeningRef.current = true;
+    isPausedRef.current = false;
     setIsPaused(false);
     startSpeechRecognition();
   };
+
+  // Auto-start permanent live mic when Live Voice Order AI drawer opens, and maintain watchdog heartbeat
+  useEffect(() => {
+    if (!isOpen) {
+      stopVoiceSession();
+      if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+      return;
+    }
+
+    if (modeRef.current !== 'mode_a' || consentGranted) {
+      wantListeningRef.current = true;
+      isPausedRef.current = false;
+      setIsPaused(false);
+      const startTimer = setTimeout(() => startSpeechRecognition(), 180);
+      const watchdog = setInterval(() => {
+        if (
+          isOpenRef.current &&
+          wantListeningRef.current &&
+          !isPausedRef.current &&
+          !isSpeakingRef.current &&
+          !isRecognitionRunningRef.current
+        ) {
+          startSpeechRecognition();
+        }
+      }, 1200);
+      return () => {
+        clearTimeout(startTimer);
+        clearInterval(watchdog);
+      };
+    }
+  }, [isOpen, consentGranted, startSpeechRecognition, stopVoiceSession]);
+
+  // Restart SpeechRecognition cleanly on language switch if live
+  useEffect(() => {
+    if (isOpenRef.current && wantListeningRef.current && !isPausedRef.current) {
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.abort();
+        } catch { }
+      }
+      isRecognitionRunningRef.current = false;
+      setTimeout(() => startSpeechRecognition(), 180);
+    }
+  }, [language, startSpeechRecognition]);
 
   useEffect(() => {
     return () => {
@@ -445,10 +587,18 @@ export const AIReceptionistWidget: React.FC = () => {
     setDraft(res.draft);
 
     if (res.draft.items.length > 0) {
-      setSessionStatus(
-        res.draft.status === 'awaiting_customer_confirmation' ? 'waiting_confirmation' : 'draft_ready'
-      );
+      const isSpokenBillAcceptance =
+        res.actionHint === 'awaiting_confirmation' ||
+        /^(yes|ok|okay|accept|accept bill|accept total|sare|avunu|haan|ठीक है)$/i.test(cleaned);
+      if (isSpokenBillAcceptance) {
+        setBillAccepted(true);
+        setSessionStatus('waiting_confirmation');
+      } else {
+        setBillAccepted(false);
+        setSessionStatus('draft_ready');
+      }
     } else {
+      setBillAccepted(false);
       setSessionStatus(isListening ? 'listening' : 'ready');
     }
 
@@ -482,12 +632,33 @@ export const AIReceptionistWidget: React.FC = () => {
     }
 
     if (fromVoice) {
-      speakAI(res.ttsText || localizedReply, undefined, res.langCode);
+      if (deferredReplyTimerRef.current) {
+        clearTimeout(deferredReplyTimerRef.current);
+        deferredReplyTimerRef.current = null;
+      }
+
+      if (res.actionHint === 'items_updated') {
+        // Keep mic uninterrupted while user dictates multiple items; speak concise total after 2.0s pause
+        const itemCount = res.draft.items.length;
+        const crispTotalSpeech = `Added. ${itemCount} item${itemCount > 1 ? 's' : ''}, total ${res.draft.total} rupees.`;
+        deferredReplyTimerRef.current = setTimeout(() => {
+          speakAI(crispTotalSpeech, undefined, res.langCode);
+        }, 2000);
+      } else {
+        speakAI(res.ttsText || localizedReply, undefined, res.langCode);
+      }
     }
   };
 
-  // Explicit Approval Confirmation (Mode A Finalizes Sale & Invoice; Mode B Submits Home Order)
-  const handleConfirmUnifiedOrder = (paymentVerifiedOnline: boolean) => {
+  const handleAcceptTotalBill = () => {
+    if (draft.items.length === 0) return;
+    setBillAccepted(true);
+    setSessionStatus('waiting_confirmation');
+    speakAI(`Total amount ${draft.total} rupees accepted. Scan the QR code on screen to pay full or partial amount on the spot.`);
+  };
+
+  // Customer accepted total bill & completed spot payment (full or partial + remaining to Khata with unique QR)
+  const handleFinalizeSpotQRBill = async (paidNowAmount: number) => {
     if (draft.items.length === 0 || isSubmitting) return;
     setIsSubmitting(true);
     setSessionStatus('order_confirmed');
@@ -495,41 +666,80 @@ export const AIReceptionistWidget: React.FC = () => {
     const shop = shops.find((s) => s.id === draft.shopId) || selectedShop;
     const idempotencyKey = sessionIdempotencyRef.current;
 
-    if (draft.mode === 'mode_a') {
-      const { order, invoice } = storage.finalizeInShopLiveSale(
-        draft,
-        draft.paymentMethod,
-        paymentVerifiedOnline,
-        idempotencyKey
-      );
-      setConfirmedResult({ mode: 'mode_a', order, invoice });
-      setSessionStatus('bill_generated');
-      setTimeout(() => setSessionStatus('saved'), 450);
-      speakAI('Your sale has been successfully recorded.');
-    } else {
-      const order = storage.createHomeVoiceOrder(draft, idempotencyKey);
-      setConfirmedResult({ mode: 'mode_b', order });
-      setSessionStatus('saved');
+    const result = await storage.finalizeSpotBillWithPartialAndKhata({
+      draft,
+      paidNowAmount,
+      paymentMethod: draft.paymentMethod || 'upi',
+      idempotencyKey,
+    });
 
-      const confirmVoice = `Your order has been sent to ${shop.name}.`;
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `bot-confirm-${Date.now()}`,
-          sender: 'bot',
-          text:
-            language === 'te'
-              ? `${shop.name} కు మీ ఆర్డర్ #${order.orderNumber} విజయవంతంగా పంపబడింది! మొత్తం ₹${order.total}.`
-              : language === 'hi'
+    setConfirmedResult({
+      mode: draft.mode,
+      order: result.order,
+      invoice: result.invoice,
+      orderQrDataUrl: result.orderQrDataUrl,
+      khataQrDataUrl: result.khataQrDataUrl,
+      khataQrReference: result.khataQrReference,
+      paidAmount: result.paidAmount,
+      remainingKhataBalance: result.remainingKhataBalance,
+      isSpotQRBill: true,
+    });
+    setBillAccepted(false);
+    setSessionStatus('bill_generated');
+    setTimeout(() => setSessionStatus('saved'), 400);
+
+    const speechSummary =
+      result.remainingKhataBalance > 0
+        ? `Paid ${result.paidAmount} rupees on spot. Remaining ${result.remainingKhataBalance} rupees added to your Khata with unique QR. Completed bill saved to ${shop.name} sales report.`
+        : `Paid ${result.paidAmount} rupees in full. Completed bill #${result.invoice.invoiceNumber} saved to ${shop.name} sales report.`;
+
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: `bot-spot-${Date.now()}`,
+        sender: 'bot',
+        text: speechSummary,
+        time: 'Just now',
+        suggestedActions: [
+          { label: '🛵 Open Scannable Bill', action: 'track_order', data: result.order.id },
+        ],
+      },
+    ]);
+
+    speakAI(speechSummary);
+    setIsSubmitting(false);
+  };
+
+  // Standard Home Order Request (Pay on Delivery / Store Approval)
+  const handleConfirmUnifiedOrder = (_paymentVerifiedOnline: boolean) => {
+    if (draft.items.length === 0 || isSubmitting) return;
+    setIsSubmitting(true);
+    setSessionStatus('order_confirmed');
+
+    const shop = shops.find((s) => s.id === draft.shopId) || selectedShop;
+    const idempotencyKey = sessionIdempotencyRef.current;
+
+    const order = storage.createHomeVoiceOrder(draft, idempotencyKey);
+    setConfirmedResult({ mode: 'mode_b', order });
+    setSessionStatus('saved');
+
+    const confirmVoice = `Your order has been sent to ${shop.name}.`;
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: `bot-confirm-${Date.now()}`,
+        sender: 'bot',
+        text:
+          language === 'te'
+            ? `${shop.name} కు మీ ఆర్డర్ #${order.orderNumber} విజయవంతంగా పంపబడింది! మొత్తం ₹${order.total}.`
+            : language === 'hi'
               ? `आपका ऑर्डर #${order.orderNumber} ${shop.name} को सफलतापूर्वक भेज दिया गया है! कुल ₹${order.total}।`
               : `Your order request #${order.orderNumber} has been successfully sent to ${shop.name}.`,
-          time: 'Just now',
-          suggestedActions: [{ label: '🛵 View Live Order Status', action: 'track_order', data: order.id }],
-        },
-      ]);
-      speakAI(confirmVoice);
-    }
-
+        time: 'Just now',
+        suggestedActions: [{ label: '🛵 View Live Order Status', action: 'track_order', data: order.id }],
+      },
+    ]);
+    speakAI(confirmVoice);
     setIsSubmitting(false);
   };
 
@@ -573,11 +783,11 @@ export const AIReceptionistWidget: React.FC = () => {
   };
 
   const handleClearConversation = () => {
-    stopVoiceSession();
     setSegments([]);
+    setBillAccepted(false);
     setConfirmedResult(null);
     setSessionSeconds(0);
-    setSessionStatus('ready');
+    setSessionStatus(wantListeningRef.current && !isPausedRef.current ? 'listening' : 'ready');
     sessionIdempotencyRef.current = `idem-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     setDraft(unifiedVoiceEngine.createEmptyDraft(selectedShop, mode));
   };
@@ -606,9 +816,8 @@ export const AIReceptionistWidget: React.FC = () => {
       {!isOpen && (
         <button
           onClick={() => setIsOpen(true)}
-          className={`impulx-voice-pill fixed ${
-            isShopkeeperRoute ? 'bottom-20 md:bottom-6' : 'bottom-6'
-          } right-4 sm:right-6 z-40 bg-slate-900 hover:bg-slate-800 text-white pl-3.5 pr-4 py-2.5 rounded-full transition-all flex items-center gap-2.5 border-2 border-emerald-500/70 group scale-100 hover:scale-105 active:scale-95 overflow-hidden`}
+          className={`impulx-voice-pill fixed ${isShopkeeperRoute ? 'bottom-20 md:bottom-6' : 'bottom-6'
+            } right-4 sm:right-6 z-40 bg-slate-900 hover:bg-slate-800 text-white pl-3.5 pr-4 py-2.5 rounded-full transition-all flex items-center gap-2.5 border-2 border-emerald-500/70 group scale-100 hover:scale-105 active:scale-95 overflow-hidden`}
           title="Open 24/7 Live AI Voice Assistant"
           aria-label="Live Voice Order AI — 24/7 Live"
         >
@@ -646,9 +855,8 @@ export const AIReceptionistWidget: React.FC = () => {
       {/* UNIFIED IMPULX AI LIVE VOICE, RECEPTIONIST & ORDERING DRAWER */}
       {isOpen && (
         <div
-          className={`fixed ${
-            isShopkeeperRoute ? 'bottom-16 md:bottom-5' : 'bottom-4 sm:bottom-5'
-          } right-3 sm:right-5 z-50 w-[calc(100vw-24px)] sm:w-[465px] h-[650px] max-h-[90vh] bg-slate-950 text-white rounded-3xl shadow-2xl border border-blue-500/40 flex flex-col overflow-hidden animate-slideUp`}
+          className={`fixed ${isShopkeeperRoute ? 'bottom-16 md:bottom-5' : 'bottom-4 sm:bottom-5'
+            } right-3 sm:right-5 z-50 w-[calc(100vw-24px)] sm:w-[465px] h-[650px] max-h-[90vh] bg-slate-950 text-white rounded-3xl shadow-2xl border border-blue-500/40 flex flex-col overflow-hidden animate-slideUp`}
         >
           {/* 1. Header: IMPULX AI Identity, Language, Volume, Mute & Close */}
           <div className="p-3.5 sm:p-4 bg-gradient-to-r from-slate-950 via-blue-950 to-slate-900 border-b border-slate-800 space-y-2.5">
@@ -722,22 +930,20 @@ export const AIReceptionistWidget: React.FC = () => {
               <button
                 type="button"
                 onClick={() => handleSwitchMode('mode_b')}
-                className={`py-1.5 px-2.5 rounded-lg text-[11px] font-black transition flex items-center justify-center gap-1.5 ${
-                  mode === 'mode_b'
+                className={`py-1.5 px-2.5 rounded-lg text-[11px] font-black transition flex items-center justify-center gap-1.5 ${mode === 'mode_b'
                     ? 'bg-gradient-to-r from-blue-600 to-emerald-500 text-white shadow'
                     : 'text-slate-400 hover:text-white'
-                }`}
+                  }`}
               >
                 <span>Mode B: Home Order</span>
               </button>
               <button
                 type="button"
                 onClick={() => handleSwitchMode('mode_a')}
-                className={`py-1.5 px-2.5 rounded-lg text-[11px] font-black transition flex items-center justify-center gap-1.5 ${
-                  mode === 'mode_a'
+                className={`py-1.5 px-2.5 rounded-lg text-[11px] font-black transition flex items-center justify-center gap-1.5 ${mode === 'mode_a'
                     ? 'bg-gradient-to-r from-emerald-500 to-teal-500 text-slate-950 shadow'
                     : 'text-slate-400 hover:text-white'
-                }`}
+                  }`}
               >
                 <span>Mode A: Live Shop Billing</span>
               </button>
@@ -827,11 +1033,10 @@ export const AIReceptionistWidget: React.FC = () => {
                       key={s.id}
                       type="button"
                       onClick={() => handleSelectShop(s)}
-                      className={`w-full text-left p-2 rounded-xl border transition text-[11px] flex items-center justify-between ${
-                        s.id === selectedShop.id
+                      className={`w-full text-left p-2 rounded-xl border transition text-[11px] flex items-center justify-between ${s.id === selectedShop.id
                           ? 'bg-emerald-950/70 border-emerald-500 text-white'
                           : 'bg-slate-900/70 border-slate-800 hover:border-slate-600 text-slate-200'
-                      }`}
+                        }`}
                     >
                       <div>
                         <span className="font-bold block">{s.name}</span>
@@ -1018,13 +1223,12 @@ export const AIReceptionistWidget: React.FC = () => {
                       >
                         <div className="flex items-center justify-between text-[10px]">
                           <span
-                            className={`font-black px-2 py-0.5 rounded-full ${
-                              seg.speaker === 'Shopkeeper'
+                            className={`font-black px-2 py-0.5 rounded-full ${seg.speaker === 'Shopkeeper'
                                 ? 'bg-emerald-500/20 text-emerald-300'
                                 : seg.speaker === 'Customer'
-                                ? 'bg-blue-500/20 text-blue-300'
-                                : 'bg-slate-700 text-slate-300'
-                            }`}
+                                  ? 'bg-blue-500/20 text-blue-300'
+                                  : 'bg-slate-700 text-slate-300'
+                              }`}
                           >
                             {seg.speaker}
                             {seg.speakerConfidence ? ` (${seg.speakerConfidence}%)` : ''}
@@ -1042,6 +1246,9 @@ export const AIReceptionistWidget: React.FC = () => {
               <UnifiedDraftBillCard
                 draft={draft}
                 shop={selectedShop}
+                billAccepted={billAccepted}
+                onAcceptTotalBill={handleAcceptTotalBill}
+                onResetBillAcceptance={() => setBillAccepted(false)}
                 onUpdateQuantity={handleUpdateDraftQty}
                 onRemoveItem={handleRemoveDraftItem}
                 onChangeOrderType={(ot) => setDraft((d) => ({ ...d, orderType: ot }))}
@@ -1055,10 +1262,14 @@ export const AIReceptionistWidget: React.FC = () => {
                     total: Math.max(0, d.subtotal - disc + d.tax),
                   }))
                 }
-                onConfirmOrder={handleConfirmUnifiedOrder}
+                onFinalizeSpotQRBill={handleFinalizeSpotQRBill}
                 onCancelOrder={handleClearConversation}
                 isSubmitting={isSubmitting}
                 confirmedResult={confirmedResult}
+                onNavigateTrack={(orderId) => {
+                  navigate(`/order-status/${orderId}`);
+                  setIsOpen(false);
+                }}
                 onStartNewOrder={handleClearConversation}
               />
 
@@ -1067,20 +1278,29 @@ export const AIReceptionistWidget: React.FC = () => {
           ) : (
             /* ================= MODE B: CUSTOMER HOME ORDERING (VOICE + TEXT) & 24/7 RECEPTIONIST ================= */
             <div className="flex-1 overflow-y-auto p-3.5 space-y-3 bg-slate-950/90">
-              {/* Prominent "Speak Your Order" Control Bar */}
+              {/* Permanent Live Mic Control Bar (No Repeated Tapping) */}
               <div className="p-3 rounded-2xl bg-gradient-to-r from-blue-950 via-slate-900 to-emerald-950 border border-emerald-500/35 space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <button
                     type="button"
-                    onClick={isListening ? stopVoiceSession : handleStartLiveVoice}
-                    className={`flex-1 py-2.5 px-3.5 rounded-xl font-black text-xs flex items-center justify-center gap-2 transition shadow-md ${
-                      isListening
-                        ? 'bg-emerald-500 text-slate-950 animate-pulse'
+                    onClick={isListening ? handlePauseListening : handleStartLiveVoice}
+                    className={`flex-1 py-2.5 px-3.5 rounded-xl font-black text-xs flex items-center justify-center gap-2 transition shadow-md ${isListening
+                        ? 'bg-emerald-500 text-slate-950'
                         : 'bg-white text-slate-950 hover:bg-emerald-50'
-                    }`}
+                      }`}
                   >
-                    {isListening ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4 text-emerald-700" />}
-                    <span>{isListening ? 'Listening... Tap to Stop' : 'Speak Your Order'}</span>
+                    {isListening ? (
+                      <>
+                        <span className="w-2.5 h-2.5 rounded-full bg-rose-600 animate-ping" />
+                        <Mic className="w-4 h-4" />
+                        <span>LIVE PERMANENT MIC ON — Speak Items Continuously</span>
+                      </>
+                    ) : (
+                      <>
+                        <MicOff className="w-4 h-4 text-emerald-700" />
+                        <span>Mic Paused — Tap to Resume Live Mic</span>
+                      </>
+                    )}
                   </button>
 
                   <span
@@ -1109,11 +1329,10 @@ export const AIReceptionistWidget: React.FC = () => {
                     className={`flex flex-col ${msg.sender === 'user' ? 'items-end' : 'items-start'}`}
                   >
                     <div
-                      className={`max-w-[88%] rounded-2xl p-3 text-xs leading-relaxed ${
-                        msg.sender === 'user'
+                      className={`max-w-[88%] rounded-2xl p-3 text-xs leading-relaxed ${msg.sender === 'user'
                           ? 'bg-blue-600 text-white rounded-br-none font-semibold shadow-sm'
                           : 'bg-slate-900 text-slate-100 rounded-bl-none border border-slate-800'
-                      }`}
+                        }`}
                     >
                       <p className="whitespace-pre-line">{msg.text}</p>
                     </div>
@@ -1146,10 +1365,13 @@ export const AIReceptionistWidget: React.FC = () => {
                 ))}
               </div>
 
-              {/* Mode B Draft Summary & Checkout */}
+              {/* Mode B Draft Summary & Spot QR Checkout */}
               <UnifiedDraftBillCard
                 draft={draft}
                 shop={selectedShop}
+                billAccepted={billAccepted}
+                onAcceptTotalBill={handleAcceptTotalBill}
+                onResetBillAcceptance={() => setBillAccepted(false)}
                 onUpdateQuantity={handleUpdateDraftQty}
                 onRemoveItem={handleRemoveDraftItem}
                 onChangeOrderType={(ot) =>
@@ -1171,7 +1393,8 @@ export const AIReceptionistWidget: React.FC = () => {
                 onChangeAddress={(addr) => setDraft((d) => ({ ...d, deliveryAddress: addr }))}
                 onChangeInstructions={(inst) => setDraft((d) => ({ ...d, deliveryInstructions: inst }))}
                 onChangePaymentMethod={(pm) => setDraft((d) => ({ ...d, paymentMethod: pm }))}
-                onConfirmOrder={handleConfirmUnifiedOrder}
+                onFinalizeSpotQRBill={handleFinalizeSpotQRBill}
+                onConfirmHomeOrder={handleConfirmUnifiedOrder}
                 onCancelOrder={handleClearConversation}
                 isSubmitting={isSubmitting}
                 confirmedResult={confirmedResult}

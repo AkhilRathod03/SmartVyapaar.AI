@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import {
   Search,
@@ -18,11 +18,130 @@ import { useLanguage } from '../../context/LanguageContext';
 
 export const LandingPage: React.FC = () => {
   const [isVoiceOpen, setIsVoiceOpen] = useState(false);
+  const [isHoldingSpeak, setIsHoldingSpeak] = useState(false);
+  const [holdTranscript, setHoldTranscript] = useState('');
+  const [holdHint, setHoldHint] = useState<string | null>(null);
+
   const navigate = useNavigate();
   const { t, language } = useLanguage();
 
+  const holdRecognitionRef = useRef<any>(null);
+  const holdTranscriptRef = useRef('');
+  const isHoldingRef = useRef(false);
+  const holdStartedAtRef = useRef(0);
+  const releaseTimerRef = useRef<any>(null);
+
   const locationState = storage.getLocation();
   const shops = storage.getShops().slice(0, 4);
+
+  useEffect(() => {
+    return () => {
+      if (releaseTimerRef.current) clearTimeout(releaseTimerRef.current);
+      if (holdRecognitionRef.current) {
+        try {
+          holdRecognitionRef.current.abort();
+        } catch {}
+      }
+    };
+  }, []);
+
+  const stopHoldRecognition = (shouldAbort: boolean = false) => {
+    if (holdRecognitionRef.current) {
+      try {
+        if (shouldAbort) holdRecognitionRef.current.abort();
+        else holdRecognitionRef.current.stop();
+      } catch {}
+    }
+  };
+
+  const handleHoldStart = (e?: React.PointerEvent<HTMLButtonElement>) => {
+    if (isHoldingRef.current) return;
+    if (e) {
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {}
+    }
+
+    if (releaseTimerRef.current) clearTimeout(releaseTimerRef.current);
+    isHoldingRef.current = true;
+    holdStartedAtRef.current = Date.now();
+    holdTranscriptRef.current = '';
+    setHoldTranscript('');
+    setHoldHint(null);
+    setIsHoldingSpeak(true);
+
+    const SpeechRecognition =
+      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+
+    if (!SpeechRecognition) {
+      isHoldingRef.current = false;
+      setIsHoldingSpeak(false);
+      setIsVoiceOpen(true);
+      return;
+    }
+
+    try {
+      stopHoldRecognition(true);
+      const recognition = new SpeechRecognition();
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.lang = language === 'te' ? 'te-IN' : language === 'hi' ? 'hi-IN' : 'en-IN';
+      holdRecognitionRef.current = recognition;
+
+      recognition.onresult = (event: any) => {
+        let combined = '';
+        for (let i = 0; i < event.results.length; i++) {
+          combined += event.results[i][0].transcript + ' ';
+        }
+        const cleaned = combined.trim();
+        if (cleaned) {
+          holdTranscriptRef.current = cleaned;
+          setHoldTranscript(cleaned);
+        }
+      };
+
+      recognition.onerror = (err: any) => {
+        if (err?.error === 'not-allowed' || err?.error === 'service-not-allowed') {
+          isHoldingRef.current = false;
+          setIsHoldingSpeak(false);
+          setHoldHint('Microphone access needed. Tap below to enable mic or choose a sample.');
+          setIsVoiceOpen(true);
+        }
+      };
+
+      recognition.start();
+    } catch {
+      isHoldingRef.current = false;
+      setIsHoldingSpeak(false);
+      setIsVoiceOpen(true);
+    }
+  };
+
+  const handleHoldEnd = () => {
+    if (!isHoldingRef.current) return;
+    isHoldingRef.current = false;
+    setIsHoldingSpeak(false);
+    const heldDuration = Date.now() - holdStartedAtRef.current;
+
+    stopHoldRecognition(false);
+
+    releaseTimerRef.current = setTimeout(() => {
+      const spoken = holdTranscriptRef.current.trim();
+      if (spoken.length >= 2) {
+        navigate(`/search?q=${encodeURIComponent(spoken)}`);
+      } else if (heldDuration < 320) {
+        setIsVoiceOpen(true);
+      } else {
+        setHoldHint(
+          language === 'te'
+            ? 'మాట్లాడేటప్పుడు IMPULX బటన్‌ను నొక్కి ఉంచండి (ఉదా: "I want 1kg rice from Sri Vasavi kirana and general stores").'
+            : language === 'hi'
+            ? 'बोलते समय IMPULX बटन दबाए रखें (जैसे: "I want 1kg rice from Sri Vasavi kirana and general stores")।'
+            : 'Keep holding IMPULX while speaking (e.g. "I want 1kg rice from Sri Vasavi kirana and general stores").'
+        );
+      }
+    }, 220);
+  };
 
   const handleQuickPrompt = (promptText: string) => {
     navigate(`/search?q=${encodeURIComponent(promptText)}`);
@@ -52,19 +171,40 @@ export const LandingPage: React.FC = () => {
             {t('heroSubtitle')}
           </p>
 
-          {/* Organic Layered IMPULX AI Voice Button (Matching Reference Design) */}
-          <div className="mt-8 flex flex-col items-center">
+          {/* Organic Layered IMPULX Hold-to-Speak Button */}
+          <div className="mt-8 flex flex-col items-center select-none">
             <button
               type="button"
-              onClick={() => setIsVoiceOpen(true)}
-              title={t('speakButton')}
-              aria-label="IMPULX AI — Hold to Speak"
-              className="impulx-blob-float group relative w-[310px] sm:w-[380px] h-[162px] sm:h-[196px] flex items-center justify-center focus:outline-none cursor-pointer transition-transform duration-300 hover:scale-[1.03] active:scale-[0.97]"
+              onPointerDown={handleHoldStart}
+              onPointerUp={handleHoldEnd}
+              onPointerCancel={handleHoldEnd}
+              onContextMenu={(e) => e.preventDefault()}
+              onKeyDown={(e) => {
+                if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) {
+                  e.preventDefault();
+                  handleHoldStart();
+                }
+              }}
+              onKeyUp={(e) => {
+                if (e.key === ' ' || e.key === 'Enter') {
+                  e.preventDefault();
+                  handleHoldEnd();
+                }
+              }}
+              title="Hold IMPULX button and speak your order"
+              aria-label="IMPULX — Hold to Speak"
+              className={`impulx-blob-float group relative w-[310px] sm:w-[380px] h-[162px] sm:h-[196px] flex items-center justify-center focus:outline-none cursor-pointer transition-transform duration-200 touch-none ${
+                isHoldingSpeak ? 'scale-[1.06]' : 'hover:scale-[1.03] active:scale-[0.98]'
+              }`}
             >
               {/* Layered Organic SVG Silhouette & Glow */}
               <svg
                 viewBox="0 0 420 220"
-                className="absolute inset-0 w-full h-full overflow-visible drop-shadow-[0_0_28px_rgba(16,185,129,0.45)] group-hover:drop-shadow-[0_0_40px_rgba(20,184,166,0.7)] transition-all duration-300"
+                className={`absolute inset-0 w-full h-full overflow-visible transition-all duration-300 ${
+                  isHoldingSpeak
+                    ? 'drop-shadow-[0_0_52px_rgba(16,185,129,0.9)]'
+                    : 'drop-shadow-[0_0_28px_rgba(16,185,129,0.45)] group-hover:drop-shadow-[0_0_40px_rgba(20,184,166,0.7)]'
+                }`}
                 aria-hidden="true"
               >
                 <defs>
@@ -179,25 +319,62 @@ export const LandingPage: React.FC = () => {
 
                 {/* Right Text Block */}
                 <div className="text-left">
-                  <span className="block text-[22px] sm:text-[27px] font-black tracking-tight uppercase text-white leading-none drop-shadow-sm">
-                    IMPULX AI
+                  <span className="block text-[24px] sm:text-[30px] font-black tracking-wider uppercase text-white leading-none drop-shadow-sm">
+                    IMPULX
                   </span>
                   <span className="block text-sm sm:text-[17px] font-semibold text-emerald-100/95 mt-1.5 tracking-normal">
-                    {language === 'te'
-                      ? 'మాట్లాడటానికి నొక్కండి'
+                    {isHoldingSpeak
+                      ? language === 'te'
+                        ? '● వింటున్నాను... మాట్లాడండి'
+                        : language === 'hi'
+                        ? '● सुन रहे हैं... बोलिए'
+                        : '● Listening... Release to Find'
+                      : language === 'te'
+                      ? 'నొక్కి పట్టుకుని మాట్లాడండి'
                       : language === 'hi'
-                      ? 'बोलने के लिए दबाएं'
+                      ? 'दबाकर बोलें'
                       : 'Hold to Speak'}
                   </span>
                 </div>
               </div>
             </button>
+
+            {/* Live Hold-to-Speak Status & Transcript Bar */}
+            {isHoldingSpeak && (
+              <div className="mt-3 px-4 py-2.5 rounded-2xl bg-emerald-950/90 border border-emerald-400/60 text-emerald-100 text-xs sm:text-sm font-bold flex items-center gap-2.5 shadow-lg max-w-xl animate-fadeIn">
+                <span className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-ping shrink-0" />
+                <span>
+                  {holdTranscript
+                    ? `"${holdTranscript}"`
+                    : 'Listening... Speak your item & shop (e.g. "I want 1kg rice from Sri Vasavi kirana and general stores")'}
+                </span>
+              </div>
+            )}
+
+            {!isHoldingSpeak && holdHint && (
+              <div className="mt-3 flex flex-col items-center gap-1.5 text-xs text-amber-300 font-semibold max-w-xl">
+                <span>{holdHint}</span>
+                <button
+                  type="button"
+                  onClick={() => setIsVoiceOpen(true)}
+                  className="text-emerald-300 underline font-bold hover:text-emerald-200"
+                >
+                  Open Voice Picker / Try Sample Voice Queries
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Quick sample chips in local languages */}
           <div className="mt-6 max-w-2xl mx-auto">
             <div className="flex items-center justify-center flex-wrap gap-2 text-xs">
               <span className="text-slate-400 font-semibold">{t('popularQueries')}</span>
+              <button
+                onClick={() => handleQuickPrompt('I want 1kg rice from Sri Vasavi kirana and general stores')}
+                className="px-3 py-1.5 rounded-full bg-emerald-950 text-emerald-300 border border-emerald-700 hover:bg-emerald-900 transition font-semibold"
+              >
+                "1kg rice from Sri Vasavi Kirana"
+              </button>
               <button
                 onClick={() => handleQuickPrompt('నాకు ఒక ఆయిల్ ప్యాకెట్, రెండు ట్యూబ్ లైట్లు, ఐదు సబ్బులు కావాలి')}
                 className="px-3 py-1.5 rounded-full bg-emerald-950 text-emerald-300 border border-emerald-800 hover:bg-emerald-900 transition font-medium"

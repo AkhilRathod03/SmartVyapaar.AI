@@ -37,6 +37,27 @@ export const InventoryManagement: React.FC = () => {
   const [voiceInput, setVoiceInput] = useState('Add rice, 50 kilograms, purchase price 40 rupees, selling price 55 rupees');
   const [isListening, setIsListening] = useState(false);
   const recognitionRef = useRef<any>(null);
+  const wantVoiceRef = useRef(false);
+
+  // Stop voice mic cleanly when closing modal or unmounting
+  useEffect(() => {
+    if (!showAddModal && wantVoiceRef.current) {
+      wantVoiceRef.current = false;
+      try {
+        recognitionRef.current?.abort();
+      } catch { }
+      setIsListening(false);
+    }
+  }, [showAddModal]);
+
+  useEffect(() => {
+    return () => {
+      wantVoiceRef.current = false;
+      try {
+        recognitionRef.current?.abort();
+      } catch { }
+    };
+  }, []);
 
   // Auto-extraction confirmation preview state
   const [extractedPreview, setExtractedPreview] = useState<{
@@ -100,8 +121,8 @@ export const InventoryManagement: React.FC = () => {
     }
   };
 
-  // Speech Recognition for Voice Entry
-  const handleToggleVoiceListening = () => {
+  // Permanent Continuous Speech Recognition for Voice Entry
+  const startContinuousVoiceEntry = () => {
     const SpeechRecognition =
       (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
 
@@ -110,19 +131,12 @@ export const InventoryManagement: React.FC = () => {
       return;
     }
 
-    if (isListening) {
-      if (recognitionRef.current) {
-        recognitionRef.current.abort();
-      }
-      setIsListening(false);
-      return;
-    }
-
     try {
       const recognition = new SpeechRecognition();
       recognitionRef.current = recognition;
-      recognition.continuous = false;
-      recognition.interimResults = false;
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.maxAlternatives = 3;
       recognition.lang = language === 'te' ? 'te-IN' : language === 'hi' ? 'hi-IN' : 'en-IN';
 
       recognition.onstart = () => {
@@ -130,23 +144,61 @@ export const InventoryManagement: React.FC = () => {
       };
 
       recognition.onresult = (e: any) => {
-        const spoken = e.results[0][0].transcript;
-        setVoiceInput(spoken);
-        parseVoiceInputToFields(spoken);
+        let finalStr = '';
+        let interimStr = '';
+        for (let i = e.resultIndex; i < e.results.length; i++) {
+          if (e.results[i].isFinal) {
+            finalStr += e.results[i][0].transcript + ' ';
+          } else {
+            interimStr += e.results[i][0].transcript;
+          }
+        }
+        const combined = (finalStr || interimStr).trim();
+        if (combined) {
+          setVoiceInput(combined);
+          if (finalStr.trim()) {
+            parseVoiceInputToFields(finalStr.trim());
+          }
+        }
       };
 
-      recognition.onerror = () => {
-        setIsListening(false);
+      recognition.onerror = (e: any) => {
+        if (e?.error === 'not-allowed' || e?.error === 'service-not-allowed') {
+          wantVoiceRef.current = false;
+          setIsListening(false);
+        }
       };
 
       recognition.onend = () => {
-        setIsListening(false);
+        if (wantVoiceRef.current) {
+          setTimeout(() => {
+            if (wantVoiceRef.current) startContinuousVoiceEntry();
+          }, 220);
+        } else {
+          setIsListening(false);
+        }
       };
 
       recognition.start();
     } catch {
       setIsListening(false);
     }
+  };
+
+  const handleToggleVoiceListening = () => {
+    if (isListening || wantVoiceRef.current) {
+      wantVoiceRef.current = false;
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.abort();
+        } catch { }
+      }
+      setIsListening(false);
+      return;
+    }
+
+    wantVoiceRef.current = true;
+    startContinuousVoiceEntry();
   };
 
   // Extract structured parameters from voice input

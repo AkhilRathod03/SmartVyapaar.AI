@@ -29,8 +29,10 @@ export type OrderVoiceIntentType =
   | 'accept_order'
   | 'start_preparing'
   | 'ready_for_handover'
+  | 'waiting_for_partner'
   | 'assign_partner'
   | 'handover_shipped'
+  | 'handover_to_customer'
   | 'complete_order'
   | 'reject_order'
   | 'customer_chatter'
@@ -38,6 +40,7 @@ export type OrderVoiceIntentType =
 
 export interface AnalyzedVoiceCommand {
   intent: OrderVoiceIntentType;
+  intentSequence: OrderVoiceIntentType[];
   isOrderAction: boolean;
   isSensitiveAction: boolean;
   isCustomerOrBystanderChatter: boolean;
@@ -327,11 +330,11 @@ class VoiceBiometricsService {
         }
         this.prevFreqBins = new Uint8Array(freqData);
 
-        const isSpeech = rms > Math.max(this.ambientNoiseFloor * 1.45, 0.015) && pitchHz > 0;
+        const isSpeech = rms > Math.max(this.ambientNoiseFloor * 1.32, 0.013) && pitchHz > 0;
 
-        // Slowly adapt ambient noise floor during silent pauses
+        // Slowly adapt ambient noise floor during silent pauses (capped so heavy public rush doesn't erase close speech)
         if (!isSpeech && rms > 0.0005) {
-          this.ambientNoiseFloor = this.ambientNoiseFloor * 0.94 + rms * 0.06;
+          this.ambientNoiseFloor = Math.min(0.085, this.ambientNoiseFloor * 0.94 + rms * 0.06);
         }
 
         const ratio = rms / Math.max(this.ambientNoiseFloor, 0.002);
@@ -643,56 +646,89 @@ class VoiceBiometricsService {
       };
     }
 
-    const avgPitch = recent.reduce((s, f) => s + f.pitchHz, 0) / recent.length;
-    const avgCentroid =
-      recent.reduce((s, f) => s + f.spectralCentroidHz, 0) / recent.length;
+    // Isolate near-field foreground frames (shopkeeper talking near the counter mic)
+    // so diffuse rush-public crowd noise between words does not pull pitch/timbre away.
+    const maxRms = Math.max(...recent.map((f) => f.rms), 0.001);
+    const foregroundFrames = recent.filter((f) => f.rms >= maxRms * 0.45);
+    const evalFrames = foregroundFrames.length >= 2 ? foregroundFrames : recent;
+
+    let weightSum = 0;
+    let avgPitch = 0;
+    let avgCentroid = 0;
     const avgBands = new Array(VOCAL_BANDS.length).fill(0);
-    for (const f of recent) {
+    for (const f of evalFrames) {
+      const w = f.rms * f.rms;
+      weightSum += w;
+      avgPitch += f.pitchHz * w;
+      avgCentroid += f.spectralCentroidHz * w;
       for (let b = 0; b < VOCAL_BANDS.length; b++) {
-        avgBands[b] += f.bandProfile[b];
+        avgBands[b] += f.bandProfile[b] * w;
       }
     }
+    avgPitch = weightSum > 0 ? avgPitch / weightSum : profile.pitchHz;
+    avgCentroid = weightSum > 0 ? avgCentroid / weightSum : profile.spectralCentroidHz;
     const normBands = normalizeVector(avgBands);
 
-    // 1. Pitch similarity (0-100)
-    const pitchDiff = Math.abs(avgPitch - profile.pitchHz);
-    const pitchScore = Math.max(
-      0,
-      Math.min(100, Math.round(100 - (pitchDiff / (profile.pitchToleranceHz * 2.2)) * 100))
-    );
+    const scoreWindow = (pitch: number, centroid: number, bands: number[]) => {
+      const pDiff = Math.abs(pitch - profile.pitchHz);
+      const pScore = Math.max(
+        0,
+        Math.min(100, Math.round(100 - (pDiff / (profile.pitchToleranceHz * 2.4)) * 100))
+      );
+      const simVal = cosineSimilarity(bands, profile.bandProfile);
+      const tScore = Math.max(0, Math.min(100, Math.round(((simVal - 0.52) / 0.48) * 100)));
+      const cRatio =
+        Math.abs(centroid - profile.spectralCentroidHz) /
+        Math.max(profile.spectralCentroidHz, 400);
+      const cScore = Math.max(0, Math.min(100, Math.round(100 - cRatio * 125)));
+      return {
+        pitchScore: pScore,
+        timbreScore: tScore,
+        total: Math.round(tScore * 0.48 + pScore * 0.34 + cScore * 0.18),
+      };
+    };
 
-    // 2. Vocal formant cosine similarity (0-100)
-    const sim = cosineSimilarity(normBands, profile.bandProfile);
-    const timbreScore = Math.max(0, Math.min(100, Math.round((sim - 0.55) / 0.45 * 100)));
+    const weightedResult = scoreWindow(avgPitch, avgCentroid, normBands);
+    const pitchScore = weightedResult.pitchScore;
+    const timbreScore = weightedResult.timbreScore;
 
-    // 3. Spectral centroid similarity
-    const centroidDiffRatio =
-      Math.abs(avgCentroid - profile.spectralCentroidHz) /
-      Math.max(profile.spectralCentroidHz, 400);
-    const centroidScore = Math.max(0, Math.min(100, Math.round(100 - centroidDiffRatio * 120)));
+    // Sliding 3-frame foreground burst scan to catch clean shopkeeper syllables inside rush-public noise
+    let bestBurstConfidence = weightedResult.total;
+    if (evalFrames.length >= 3) {
+      for (let i = 0; i <= evalFrames.length - 3; i++) {
+        const slice = evalFrames.slice(i, i + 3);
+        const sPitch = slice.reduce((s, f) => s + f.pitchHz, 0) / 3;
+        const sCent = slice.reduce((s, f) => s + f.spectralCentroidHz, 0) / 3;
+        const sBands = new Array(VOCAL_BANDS.length).fill(0);
+        for (const sf of slice) {
+          for (let b = 0; b < VOCAL_BANDS.length; b++) sBands[b] += sf.bandProfile[b];
+        }
+        const res = scoreWindow(sPitch, sCent, normalizeVector(sBands));
+        if (res.total > bestBurstConfidence) bestBurstConfidence = res.total;
+      }
+    }
 
-    let rawConfidence = Math.round(
-      timbreScore * 0.48 + pitchScore * 0.34 + centroidScore * 0.18
-    );
+    let rawConfidence = Math.round(weightedResult.total * 0.62 + bestBurstConfidence * 0.38);
 
-    // Penalize confidence under heavy overlapping crowd chatter for safety
-    if (this.latestMetrics.overlappingSpeechDetected) {
-      rawConfidence = Math.max(35, rawConfidence - 18);
+    // Apply mild overlap caution ONLY if foreground biometric match is already weak;
+    // when near-field shopkeeper voiceprint matches strongly, do not break in rush-public crowds.
+    if (this.latestMetrics.overlappingSpeechDetected && rawConfidence < 70) {
+      rawConfidence = Math.max(38, rawConfidence - 8);
     }
 
     const confidenceScore = Math.max(12, Math.min(99, rawConfidence));
 
     let speakerCategory: SpeakerVerificationResult['speakerCategory'] = 'shopkeeper';
-    let reason = `Registered shopkeeper voiceprint matched (${confidenceScore}%).`;
+    let reason = this.latestMetrics.overlappingSpeechDetected
+      ? `Rush-public filter active: near-field shopkeeper voiceprint isolated (${confidenceScore}%).`
+      : `Registered shopkeeper voiceprint matched (${confidenceScore}%).`;
 
-    if (confidenceScore < 46) {
+    if (confidenceScore < 44) {
       speakerCategory = 'bystander_or_customer';
       reason = `Acoustic mismatch (${confidenceScore}%): sounds like a customer or another speaker nearby.`;
-    } else if (confidenceScore < 68 || this.latestMetrics.overlappingSpeechDetected) {
+    } else if (confidenceScore < 64 && this.latestMetrics.overlappingSpeechDetected) {
       speakerCategory = 'uncertain';
-      reason = this.latestMetrics.overlappingSpeechDetected
-        ? `Overlapping background voices detected (${confidenceScore}%) — confirmation required.`
-        : `Moderate voiceprint match (${confidenceScore}%) due to shop noise — please confirm.`;
+      reason = `Heavy rush noise (${confidenceScore}%) — please confirm or speak closer to the mic.`;
     }
 
     return {
@@ -704,7 +740,7 @@ class VoiceBiometricsService {
       snrDb: this.latestMetrics.snrDb,
       noiseCondition: this.latestMetrics.noiseCondition,
       overlappingSpeechDetected: this.latestMetrics.overlappingSpeechDetected,
-      framesAnalyzed: recent.length,
+      framesAnalyzed: evalFrames.length,
       reason,
     };
   }
@@ -818,9 +854,28 @@ class VoiceBiometricsService {
     const verification = this.verifyLiveSpeaker(shopId, overrideScenario);
     const profile = this.getProfile(shopId);
 
-    // Extract preparation minutes if spoken (e.g. "5 minutes", "10 mins", "15 నిమిషాలు")
+    // Extract preparation minutes if spoken (digits OR spoken words like "five minutes for packing")
+    let prepMinutes: number | undefined;
     const minsMatch = lower.match(/(\d+)\s*(?:min|mins|minute|minutes|నిమిష|मिनट)/i);
-    const prepMinutes = minsMatch ? Math.min(60, Math.max(1, parseInt(minsMatch[1], 10))) : undefined;
+    if (minsMatch) {
+      prepMinutes = Math.min(60, Math.max(1, parseInt(minsMatch[1], 10)));
+    } else {
+      const wordNumbers: Array<[RegExp, number]> = [
+        [/\b(?:five|paanch|aidu)\s*(?:min|mins|minute|minutes)?\b/i, 5],
+        [/\b(?:ten|das|padi)\s*(?:min|mins|minute|minutes)?\b/i, 10],
+        [/\b(?:fifteen|pandrah|padihenu)\s*(?:min|mins|minute|minutes)?\b/i, 15],
+        [/\b(?:twenty|bees|iravai)\s*(?:min|mins|minute|minutes)?\b/i, 20],
+        [/\b(?:thirty|tees|muppai)\s*(?:min|mins|minute|minutes)?\b/i, 30],
+        [/\b(?:two|do|rendu)\s*(?:min|mins|minute|minutes)\b/i, 2],
+        [/\b(?:three|teen|moodu)\s*(?:min|mins|minute|minutes)\b/i, 3],
+      ];
+      for (const [regex, val] of wordNumbers) {
+        if (regex.test(lower) && (lower.includes('min') || lower.includes('pack') || lower.includes('prepar'))) {
+          prepMinutes = val;
+          break;
+        }
+      }
+    }
 
     // Extract partner name if spoken (e.g. "assign Rahul to order 101")
     let partnerNameHint: string | undefined;
@@ -843,6 +898,9 @@ class VoiceBiometricsService {
       lower.includes('pack') ||
       lower.includes('prepar') ||
       lower.includes('ready') ||
+      lower.includes('waiting') ||
+      lower.includes('partner') ||
+      lower.includes('handed') ||
       lower.includes('handover') ||
       lower.includes('hand over') ||
       lower.includes('shipped') ||
@@ -850,6 +908,7 @@ class VoiceBiometricsService {
       lower.includes('complete') ||
       lower.includes('reject') ||
       lower.includes('cancel') ||
+      lower.includes('delivered') ||
       lower.includes('యాక్సెప్ట్') ||
       lower.includes('ప్యాక్') ||
       lower.includes('రెడీ') ||
@@ -867,6 +926,7 @@ class VoiceBiometricsService {
     if (looksLikeCustomerChatter) {
       return {
         intent: 'customer_chatter',
+        intentSequence: ['customer_chatter'],
         isOrderAction: false,
         isSensitiveAction: false,
         isCustomerOrBystanderChatter: true,
@@ -883,104 +943,104 @@ class VoiceBiometricsService {
       };
     }
 
-    // 2. Classify Order Lifecycle Intent
-    let intent: OrderVoiceIntentType = 'general_query';
-    if (
-      lower.includes('reject') ||
-      lower.includes('cancel') ||
-      lower.includes('not available') ||
-      lower.includes('no stock') ||
-      lower.includes('రద్దు') ||
-      lower.includes('వద్దు') ||
-      lower.includes('रद्द') ||
-      lower.includes('कैंसिल')
-    ) {
-      intent = 'reject_order';
-    } else if (
-      lower.includes('complete order') ||
-      lower.includes('mark completed') ||
-      lower.includes('delivered') ||
-      lower.includes('ఆర్డర్ పూర్తయింది') ||
-      lower.includes('ऑर्डर पूरा')
-    ) {
-      intent = 'complete_order';
-    } else if (
-      lower.includes('handover') ||
-      lower.includes('hand over') ||
-      lower.includes('shipped') ||
-      lower.includes('sent the order') ||
-      lower.includes('out for delivery') ||
-      lower.includes('bhej diya') ||
-      lower.includes('de diya') ||
-      lower.includes('pampinchanu') ||
-      lower.includes('icheshna') ||
-      lower.includes('పంపిం') ||
-      lower.includes('भेज दिया')
-    ) {
-      intent = 'handover_shipped';
-    } else if (lower.includes('assign') || lower.includes('partner')) {
-      intent = 'assign_partner';
-    } else if (
-      lower.includes('ready for handover') ||
-      lower.includes('ready for pickup') ||
-      lower.includes('order ready') ||
-      lower.includes('packed') ||
-      lower.includes('back cheshna') ||
-      lower.includes('pack cheshna') ||
-      lower.includes('pack aipoindi') ||
-      lower.includes('pack ayipoyindi') ||
-      lower.includes('ready undi') ||
-      lower.includes('ready hai') ||
-      lower.includes('pack ho gaya') ||
-      lower.includes('ప్యాక్ చేసేశాను') ||
-      lower.includes('ప్యాకింగ్ అయిపోయింది') ||
-      lower.includes('రెడీ') ||
-      lower.includes('तैयार') ||
-      lower.includes('पैक हो गया')
-    ) {
-      intent = 'ready_for_handover';
-    } else if (
-      lower.includes('start preparing') ||
-      lower.includes('start packing') ||
-      lower.includes('preparing') ||
-      lower.includes('packing') ||
-      lower.includes('pack chestunna') ||
-      lower.includes('pack kar raha') ||
-      lower.includes('ప్యాకింగ్') ||
-      lower.includes('ప్యాక్ చేస్తున్నా') ||
-      lower.includes('पैकिंग') ||
-      lower.includes('पैक कर रहा')
-    ) {
-      intent = 'start_preparing';
-    } else if (
-      lower.includes('order accept') ||
-      lower.includes('accept order') ||
-      lower.includes('accept karo') ||
-      lower.includes('accept chey') ||
-      lower.includes('accept') ||
-      lower.includes('యాక్సెప్ట్') ||
-      lower.includes('ఎక్సెప్ట్') ||
-      lower.includes('అంగీకరించ') ||
-      lower.includes('स्वीकार') ||
-      lower.includes('एक्सेप्ट') ||
-      lower.includes('avunu') ||
-      lower.includes('unnai') ||
-      lower.includes('ఉన్నాయి') ||
-      lower.includes('సరే') ||
-      lower.includes('haan') ||
-      lower.includes('theek hai')
-    ) {
-      intent = 'accept_order';
+    // 2. Multi-Stage Order Lifecycle Detection (handles single steps AND combined phrases like
+    //    "accept order 5 minutes for packing waiting for delivery partner handed over to customer")
+    const stageHits: Array<{ pos: number; intent: OrderVoiceIntentType }> = [];
+    const findEarliest = (patterns: string[]): number => {
+      let best = -1;
+      for (const pat of patterns) {
+        const idx = lower.indexOf(pat);
+        if (idx !== -1 && (best === -1 || idx < best)) best = idx;
+      }
+      return best;
+    };
+
+    const rejectPos = findEarliest(['reject', 'cancel', 'not available', 'no stock', 'రద్దు', 'వద్దు', 'रद्द', 'कैंसिल']);
+    if (rejectPos !== -1) stageHits.push({ pos: rejectPos, intent: 'reject_order' });
+
+    const acceptPos = findEarliest([
+      'order accept', 'accept order', 'accept karo', 'accept chey', 'accept',
+      'యాక్సెప్ట్', 'ఎక్సెప్ట్', 'అంగీకరించ', 'स्वीकार', 'एक्सेप्ट',
+      'avunu', 'unnai', 'ఉన్నాయి', 'సరే', 'haan', 'theek hai',
+    ]);
+    if (acceptPos !== -1) stageHits.push({ pos: acceptPos, intent: 'accept_order' });
+
+    const packPos = findEarliest([
+      'for packing', 'minutes packing', 'mins packing', 'start preparing', 'start packing',
+      'preparing', 'packing', 'pack chestunna', 'pack kar raha',
+      'ప్యాకింగ్', 'ప్యాక్ చేస్తున్నా', 'पैकिंग', 'पैक कर रहा',
+    ]);
+    if (packPos !== -1) stageHits.push({ pos: packPos, intent: 'start_preparing' });
+
+    const readyPos = findEarliest([
+      'ready for handover', 'ready for pickup', 'order ready', 'packed',
+      'back cheshna', 'pack cheshna', 'pack aipoindi', 'pack ayipoyindi',
+      'ready undi', 'ready hai', 'pack ho gaya',
+      'ప్యాక్ చేసేశాను', 'ప్యాకింగ్ అయిపోయింది', 'రెడీ', 'तैयार', 'पैक हो गया',
+    ]);
+    if (readyPos !== -1) stageHits.push({ pos: readyPos, intent: 'ready_for_handover' });
+
+    const waitingPos = findEarliest([
+      'waiting for delivery partner', 'waiting for partner', 'waiting partner',
+      'wait for delivery partner', 'waiting for delivery',
+      'డెలివరీ పార్టనర్ కోసం', 'డెలివరీ కోసం చూస్తున్నాం',
+      'डिलीवरी पार्टनर का इंतजार', 'पार्टनर का इंतजार',
+    ]);
+    if (waitingPos !== -1) stageHits.push({ pos: waitingPos, intent: 'waiting_for_partner' });
+
+    const assignPos =
+      waitingPos === -1
+        ? findEarliest(['assign partner', 'assign delivery', 'assign ', 'partner rahul', 'partner vikram', 'partner anand'])
+        : -1;
+    if (assignPos !== -1) stageHits.push({ pos: assignPos, intent: 'assign_partner' });
+
+    const handoverCustomerPos = findEarliest([
+      'handed over to customer', 'hand over to customer', 'handover to customer',
+      'handed to customer', 'given to customer', 'customer picked up',
+      'delivered to customer', 'కస్టమర్ కి ఇచ్చేశాను', 'గ్రాహకుడికి ఇచ్చాము', 'ग्राहक को दे दिया',
+    ]);
+    if (handoverCustomerPos !== -1) {
+      stageHits.push({ pos: handoverCustomerPos, intent: 'handover_to_customer' });
     }
 
-    const isOrderAction = intent !== 'general_query';
+    const handoverPartnerPos =
+      handoverCustomerPos === -1
+        ? findEarliest([
+            'handed over to delivery', 'handed over to partner', 'handed over',
+            'handover', 'hand over', 'shipped', 'sent the order', 'out for delivery',
+            'bhej diya', 'de diya', 'pampinchanu', 'icheshna', 'పంపిం', 'भेज दिया',
+          ])
+        : -1;
+    if (handoverPartnerPos !== -1) {
+      stageHits.push({ pos: handoverPartnerPos, intent: 'handover_shipped' });
+    }
+
+    const completePos = findEarliest(['complete order', 'mark completed', 'ఆర్డర్ పూర్తయింది', 'ऑर्डर पूरा']);
+    if (completePos !== -1 && handoverCustomerPos === -1) {
+      stageHits.push({ pos: completePos, intent: 'complete_order' });
+    }
+
+    stageHits.sort((a, b) => a.pos - b.pos);
+    const intentSequence: OrderVoiceIntentType[] = [];
+    for (const hit of stageHits) {
+      if (!intentSequence.includes(hit.intent)) {
+        intentSequence.push(hit.intent);
+      }
+    }
+
+    const intent: OrderVoiceIntentType =
+      intentSequence.length > 0 ? intentSequence[intentSequence.length - 1] : 'general_query';
+
+    const isOrderAction = intentSequence.length > 0;
     const orderResolution = this.resolveTargetOrder(spokenText, orders);
     const targetOrder = orderResolution.targetOrder || activeOrderFallback || null;
 
     // Sensitive actions require explicit confirmation / PIN
     const isSensitiveAction =
-      intent === 'reject_order' ||
-      (intent === 'complete_order' && (targetOrder?.total || 0) >= 500);
+      intentSequence.includes('reject_order') ||
+      (intentSequence.includes('complete_order') &&
+        !intentSequence.includes('handover_to_customer') &&
+        (targetOrder?.total || 0) >= 500);
 
     // 3. Determine Authorization Level
     if (
@@ -990,6 +1050,7 @@ class VoiceBiometricsService {
     ) {
       return {
         intent,
+        intentSequence,
         isOrderAction,
         isSensitiveAction,
         isCustomerOrBystanderChatter: false,
@@ -1007,6 +1068,7 @@ class VoiceBiometricsService {
     if (isOrderAction && isSensitiveAction) {
       return {
         intent,
+        intentSequence,
         isOrderAction,
         isSensitiveAction: true,
         isCustomerOrBystanderChatter: false,
@@ -1028,6 +1090,7 @@ class VoiceBiometricsService {
     ) {
       return {
         intent,
+        intentSequence,
         isOrderAction,
         isSensitiveAction,
         isCustomerOrBystanderChatter: false,
@@ -1047,6 +1110,7 @@ class VoiceBiometricsService {
 
     return {
       intent,
+      intentSequence: isOrderAction ? intentSequence : ['general_query'],
       isOrderAction,
       isSensitiveAction,
       isCustomerOrBystanderChatter: false,

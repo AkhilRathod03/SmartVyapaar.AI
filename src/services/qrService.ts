@@ -93,6 +93,27 @@ class QRService {
     const dataUrl = await this.generateDataURL(upiUrl);
     return { dataUrl, upiUrl };
   }
+
+  /**
+   * Unique Remaining Khata Balance QR Code URL
+   * Generated whenever a customer makes a partial payment and remaining due moves to Khata
+   */
+  public async generateUniqueKhataTxnQR(params: {
+    customerId: string;
+    khataTxnId: string;
+    balanceDue: number;
+    billNumber: string;
+  }): Promise<{ dataUrl: string; url: string; qrReference: string }> {
+    const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
+    const qrReference = `KHATA-${params.billNumber}-${params.khataTxnId.slice(-6).toUpperCase()}`;
+    const url = `${origin}/my-khata?customer=${encodeURIComponent(
+      params.customerId
+    )}&txn=${encodeURIComponent(params.khataTxnId)}&due=${params.balanceDue}&ref=${encodeURIComponent(
+      qrReference
+    )}`;
+    const dataUrl = await this.generateDataURL(url);
+    return { dataUrl, url, qrReference };
+  }
 }
 
 export const qrService = new QRService();
