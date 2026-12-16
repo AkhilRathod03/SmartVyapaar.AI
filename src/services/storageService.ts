@@ -1992,6 +1992,36 @@ class StorageService {
     };
   }
 
+  // SHARED LIVE SHOP BASKET SYNC (ShopDetailPage <-> 24/7 IMPULX AI)
+  public getShopBasket(shopId: string): Record<string, number> {
+    try {
+      const raw = localStorage.getItem('impulx_live_baskets_v1');
+      if (!raw) return {};
+      const all = JSON.parse(raw) as Record<string, Record<string, number>>;
+      return all[shopId] || {};
+    } catch {
+      return {};
+    }
+  }
+
+  public setShopBasket(
+    shopId: string,
+    basket: Record<string, number>,
+    source: 'shop_page' | 'ai_widget' = 'shop_page'
+  ) {
+    try {
+      const raw = localStorage.getItem('impulx_live_baskets_v1');
+      const all: Record<string, Record<string, number>> = raw ? JSON.parse(raw) : {};
+      all[shopId] = basket;
+      localStorage.setItem('impulx_live_baskets_v1', JSON.stringify(all));
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('impulx:basket-sync', { detail: { shopId, basket, source } })
+        );
+      }
+    } catch { }
+  }
+
   // RESET
   public resetToDemoData() {
     localStorage.setItem(STORAGE_KEYS.SHOPS, JSON.stringify(INITIAL_SHOPS));

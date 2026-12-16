@@ -170,6 +170,89 @@ export const AIReceptionistWidget: React.FC = () => {
     return () => window.removeEventListener('impulx:open-live-billing', handleOpenLiveBilling);
   }, [shops, selectedShop, selectedShopId]);
 
+  // Sync draft <-> active store basket & yield ShopDetailPage mic when widget drawer opens
+  const syncDraftToShopBasket = useCallback((nextDraft: UnifiedDraftBill) => {
+    const nextBasket: Record<string, number> = {};
+    for (const it of nextDraft.items) {
+      if (it.productId && it.quantity > 0) {
+        nextBasket[it.productId] = it.quantity;
+      }
+    }
+    storage.setShopBasket(nextDraft.shopId, nextBasket, 'ai_widget');
+  }, []);
+
+  const hydrateDraftFromShopBasket = useCallback(
+    (targetShopId: string, basketMap: Record<string, number>) => {
+      const targetShop = shops.find((s) => s.id === targetShopId);
+      if (!targetShop) return;
+      const inv = storage.getInventory(targetShop.id);
+      const items = Object.entries(basketMap)
+        .map(([itemId, qty]) => {
+          const match = inv.find((i) => i.id === itemId);
+          if (!match || qty <= 0) return null;
+          return {
+            productId: match.id,
+            productName: match.productName,
+            quantity: Math.min(qty, Math.max(1, match.quantity)),
+            unit: match.unit,
+            unitPrice: match.price,
+            totalPrice: match.price * Math.min(qty, Math.max(1, match.quantity)),
+            availableStock: match.quantity,
+            isAvailable: match.quantity > 0,
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+      setDraft((prev) => {
+        const subtotal = items.reduce((s, it) => s + it.totalPrice, 0);
+        const deliveryFee =
+          prev.mode === 'mode_b' && prev.orderType === 'delivery' && subtotal > 0
+            ? targetShop.deliveryMinOrder && subtotal >= targetShop.deliveryMinOrder
+              ? 0
+              : targetShop.deliveryFee
+            : 0;
+        return {
+          ...prev,
+          shopId: targetShop.id,
+          shopName: targetShop.name,
+          items,
+          subtotal,
+          deliveryFee,
+          total: Math.max(0, subtotal - prev.discount + prev.tax + deliveryFee),
+        };
+      });
+    },
+    [shops]
+  );
+
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent('impulx:widget-mic-state', { detail: { active: isOpen } }));
+    if (isOpen && location.pathname.startsWith('/shop/')) {
+      const routeShopId = location.pathname.replace('/shop/', '').split('/')[0];
+      const routeShop = shops.find((s) => s.id === routeShopId);
+      if (routeShop) {
+        if (routeShop.id !== selectedShopId) {
+          setSelectedShopId(routeShop.id);
+          setSelectedShopExplicitly(true);
+        }
+        const liveBasket = storage.getShopBasket(routeShop.id);
+        hydrateDraftFromShopBasket(routeShop.id, liveBasket);
+      }
+    }
+  }, [isOpen, location.pathname, shops, selectedShopId, hydrateDraftFromShopBasket]);
+
+  useEffect(() => {
+    const onBasketSync = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ shopId: string; basket: Record<string, number>; source: string }>).detail;
+      if (!detail || detail.source === 'ai_widget') return;
+      if (detail.shopId === draftRef.current.shopId || detail.shopId === selectedShopId) {
+        hydrateDraftFromShopBasket(detail.shopId, detail.basket);
+      }
+    };
+    window.addEventListener('impulx:basket-sync', onBasketSync);
+    return () => window.removeEventListener('impulx:basket-sync', onBasketSync);
+  }, [selectedShopId, hydrateDraftFromShopBasket]);
+
   // Auto-sync default mode when switching between Customer & Shopkeeper routes while closed
   useEffect(() => {
     if (!isOpen) {
@@ -615,6 +698,44 @@ export const AIReceptionistWidget: React.FC = () => {
     }
 
     setDraft(res.draft);
+    if (
+      res.actionHint === 'items_updated' ||
+      res.actionHint === 'cancelled' ||
+      res.actionHint === 'shop_selected'
+    ) {
+      syncDraftToShopBasket(res.draft);
+    }
+
+    // Autonomous voice order placement when customer says "order the items" / "place my order"
+    if (res.actionHint === 'place_home_order_now' && res.draft.items.length > 0 && !isSubmitting) {
+      setIsSubmitting(true);
+      setSessionStatus('order_confirmed');
+      const targetShopObj = shops.find((s) => s.id === res.draft.shopId) || selectedShop;
+      const placed = storage.createHomeVoiceOrder(res.draft, sessionIdempotencyRef.current);
+      storage.setShopBasket(targetShopObj.id, {}, 'ai_widget');
+      setConfirmedResult({ mode: 'mode_b', order: placed });
+      setBillAccepted(false);
+      setSessionStatus('saved');
+      const orderDoneVoice = `Your order #${placed.orderNumber} for ${placed.total} rupees has been placed and sent to ${targetShopObj.name}.`;
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `bot-auto-order-${Date.now()}`,
+          sender: 'bot',
+          text:
+            language === 'te'
+              ? `${targetShopObj.name} కు మీ ఆర్డర్ #${placed.orderNumber} (₹${placed.total}) విజయవంతంగా పంపబడింది!`
+              : language === 'hi'
+                ? `आपका ऑर्डर #${placed.orderNumber} (₹${placed.total}) ${targetShopObj.name} को सफलतापूर्वक भेजा गया है!`
+                : orderDoneVoice,
+          time: nowTime,
+          suggestedActions: [{ label: '🛵 View Live Order Status', action: 'track_order', data: placed.id }],
+        },
+      ]);
+      if (fromVoice) speakAI(orderDoneVoice, undefined, res.langCode);
+      setIsSubmitting(false);
+      return;
+    }
 
     if (res.draft.items.length > 0) {
       if (res.actionHint === 'partial_spot_payment') {
@@ -758,6 +879,7 @@ export const AIReceptionistWidget: React.FC = () => {
     const idempotencyKey = sessionIdempotencyRef.current;
 
     const order = storage.createHomeVoiceOrder(draft, idempotencyKey);
+    storage.setShopBasket(shop.id, {}, 'ai_widget');
     setConfirmedResult({ mode: 'mode_b', order });
     setSessionStatus('saved');
 
@@ -801,7 +923,9 @@ export const AIReceptionistWidget: React.FC = () => {
             : selectedShop.deliveryFee
           : 0;
       const total = Math.max(0, subtotal - prev.discount + prev.tax + deliveryFee);
-      return { ...prev, items, subtotal, deliveryFee, total };
+      const updated = { ...prev, items, subtotal, deliveryFee, total };
+      syncDraftToShopBasket(updated);
+      return updated;
     });
   };
 
@@ -816,7 +940,9 @@ export const AIReceptionistWidget: React.FC = () => {
             : selectedShop.deliveryFee
           : 0;
       const total = Math.max(0, subtotal - prev.discount + prev.tax + deliveryFee);
-      return { ...prev, items, subtotal, deliveryFee, total };
+      const updated = { ...prev, items, subtotal, deliveryFee, total };
+      syncDraftToShopBasket(updated);
+      return updated;
     });
   };
 
@@ -828,7 +954,9 @@ export const AIReceptionistWidget: React.FC = () => {
     setSessionSeconds(0);
     setSessionStatus(wantListeningRef.current && !isPausedRef.current ? 'listening' : 'ready');
     sessionIdempotencyRef.current = `idem-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    setDraft(unifiedVoiceEngine.createEmptyDraft(selectedShop, mode));
+    const fresh = unifiedVoiceEngine.createEmptyDraft(selectedShop, mode);
+    setDraft(fresh);
+    storage.setShopBasket(selectedShop.id, {}, 'ai_widget');
   };
 
   const filteredShops = shops.filter(
@@ -1365,7 +1493,7 @@ export const AIReceptionistWidget: React.FC = () => {
                   </p>
                 ) : (
                   <p className="text-[10px] text-slate-300">
-                    Try saying: "I need 1 kg rice, 2 litres oil and 5 soaps from {selectedShop.name}"
+                    Try: &quot;Add 2 soaps&quot;, &quot;Remove this item from cart&quot;, &quot;1 kg rice only&quot;, &quot;Order the items&quot;
                   </p>
                 )}
               </div>
