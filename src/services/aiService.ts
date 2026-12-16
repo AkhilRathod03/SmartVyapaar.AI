@@ -183,6 +183,66 @@ const PRODUCT_ALIASES: ProductAlias[] = [
 
 class AIService {
   /**
+   * Extracts a specific shop name from queries like:
+   * "I want 1kg rice from Sri Vasavi kirana and general stores"
+   */
+  public extractShopFromQuery(input: string): {
+    shopQuery: string | null;
+    matchedShops: Shop[];
+    cleanQuery: string;
+  } {
+    if (!input || !input.trim()) {
+      return { shopQuery: null, matchedShops: [], cleanQuery: '' };
+    }
+
+    const fromMatch = input.match(/\b(?:from|at)\s+(.+)$/i);
+    if (!fromMatch || !fromMatch[1]) {
+      return { shopQuery: null, matchedShops: [], cleanQuery: input.trim() };
+    }
+
+    const shopQuery = fromMatch[1]
+      .replace(/\b(?:please|thanks|thank you|kavali|chahiye)\b/gi, '')
+      .trim();
+    const cleanQuery = input.slice(0, fromMatch.index).trim();
+
+    if (!shopQuery || shopQuery.length < 2) {
+      return { shopQuery: null, matchedShops: [], cleanQuery: input.trim() };
+    }
+
+    const stopWords = new Set([
+      'sri', 'and', 'the', 'kirana', 'general', 'store', 'stores',
+      'super', 'market', 'provisions', 'merchant', 'bazar', 'daily', 'needs',
+      'from', 'at', 'in', 'shop',
+    ]);
+
+    const distinctiveTokens = shopQuery
+      .toLowerCase()
+      .replace(/[.,!?;:&-]/g, ' ')
+      .split(/\s+/)
+      .filter((t) => t.length >= 2 && !stopWords.has(t));
+
+    const allShops = storage.getShops();
+    let matchedShops: Shop[] = [];
+
+    if (distinctiveTokens.length > 0) {
+      matchedShops = allShops.filter((s) => {
+        const hay = `${s.name} ${s.locality}`.toLowerCase();
+        return distinctiveTokens.every((tok) => hay.includes(tok));
+      });
+    } else {
+      matchedShops = allShops.filter((s) =>
+        s.name.toLowerCase().includes(shopQuery.toLowerCase())
+      );
+    }
+
+    return {
+      shopQuery,
+      matchedShops,
+      cleanQuery: cleanQuery || input.trim(),
+    };
+  }
+
+  /**
    * Parse customer natural language requests in English or Telugu/Hinglish
    * Examples:
    * "Naaku oka oil packet, rendu tube lights, aidu soaps kavali."
@@ -192,7 +252,9 @@ class AIService {
   public parseCustomerRequest(input: string): ParsedProductRequest[] {
     if (!input || !input.trim()) return [];
 
-    const lowerInput = input.toLowerCase().trim();
+    const { cleanQuery } = this.extractShopFromQuery(input);
+    const targetInput = cleanQuery || input;
+    const lowerInput = targetInput.toLowerCase().trim();
 
     // Guard: Analytical questions, reporting queries, statements, and conversational queries are NOT product orders
     const isAnalyticalOrQuery =
@@ -210,15 +272,28 @@ class AIService {
       }
     }
 
-    const cleaned = input
+    const normalizedWords = targetInput
       .toLowerCase()
       .replace(/[.,!?;:]/g, ' ')
-      .replace(/\b(naaku|kavali|kavale|ichandi|ivvandi|chupandi|chudali|need|want|find|give|me|and|mariyu|konchem|please)\b/gi, ' ')
+      .replace(/\b(one|oka|ek)\b/gi, '1')
+      .replace(/\b(two|rendu|do)\b/gi, '2')
+      .replace(/\b(three|moodu|mudu|teen)\b/gi, '3')
+      .replace(/\b(four|naalugu|char)\b/gi, '4')
+      .replace(/\b(five|aidu|paanch)\b/gi, '5')
+      .replace(/\b(six|aaru|chhe)\b/gi, '6')
+      .replace(/\b(seven|edu|saat)\b/gi, '7')
+      .replace(/\b(eight|enimidi|aath)\b/gi, '8')
+      .replace(/\b(nine|tommidi|nau)\b/gi, '9')
+      .replace(/\b(ten|padi|das)\b/gi, '10');
+
+    const cleaned = normalizedWords
+      .replace(/\b(i|naaku|kavali|kavale|ichandi|ivvandi|chupandi|chudali|need|want|to|order|buy|get|find|give|me|add|put|mariyu|inka|aur|konchem|please)\b/gi, ' ')
+      .replace(/\s+/g, ' ')
       .trim();
 
-    // Split by commas, 'and', 'plus', or multiple spaces
+    // Split by commas, 'and', '+', OR directly before new quantity-unit item boundaries in continuous speech
     const segments = cleaned
-      .split(/\s*,\s*|\s+and\s+|\s*\+\s*|\s+mariyu\s+/)
+      .split(/\s*,\s*|\s+and\s+|\s*\+\s*|\s+mariyu\s+|(?=\b\d+(?:\.\d+)?\s*(?:kg|kilo|kilos|kilogram|kilograms|gm|g|grams|ltr|litre|litres|liter|liters|ml|pcs|pc|piece|pieces|packet|packets|pkt|pkts|box|boxes|bottle|bottles|bag|bags|dozen)\b)/i)
       .map((s) => s.trim())
       .filter(Boolean);
 
@@ -278,7 +353,12 @@ class AIService {
       if (parsedQty !== null) {
         quantity = parsedQty;
         hasExplicitQty = true;
-      } else if (['packet', 'packets', 'piece', 'pieces', 'kg', 'kgs', 'bottle', 'bottles', 'bag', 'bags', 'x', 'times'].includes(token)) {
+      } else if ([
+        'packet', 'packets', 'pkt', 'pkts', 'piece', 'pieces', 'pcs', 'pc',
+        'kg', 'kgs', 'kilo', 'kilos', 'kilogram', 'kilograms', 'gm', 'gram', 'grams',
+        'litre', 'litres', 'liter', 'liters', 'ltr', 'ml',
+        'bottle', 'bottles', 'bag', 'bags', 'box', 'boxes', 'dozen', 'x', 'times',
+      ].includes(token)) {
         // unit token, ignore in name
         continue;
       } else {
@@ -347,17 +427,36 @@ class AIService {
    */
   public searchAndRankShops(
     requestedProducts: ParsedProductRequest[],
-    options?: { maxDistance?: number; locality?: string }
+    options?: { maxDistance?: number; locality?: string; shopQuery?: string }
   ): {
     completeMatches: ShopSearchResult[];
     partialMatches: ShopSearchResult[];
     splitOrderOption: SplitOrderOption | null;
+    matchedShopFilter?: string | null;
   } {
-    const shops = storage.getShops();
+    let shops = storage.getShops();
     const inventory = storage.getInventory();
 
+    if (options?.shopQuery) {
+      const { matchedShops } = this.extractShopFromQuery(`from ${options.shopQuery}`);
+      shops = matchedShops;
+      if (shops.length === 0) {
+        return {
+          completeMatches: [],
+          partialMatches: [],
+          splitOrderOption: null,
+          matchedShopFilter: options.shopQuery,
+        };
+      }
+    }
+
     if (requestedProducts.length === 0) {
-      return { completeMatches: [], partialMatches: [], splitOrderOption: null };
+      return {
+        completeMatches: [],
+        partialMatches: [],
+        splitOrderOption: null,
+        matchedShopFilter: options?.shopQuery || null,
+      };
     }
 
     const shopResults: ShopSearchResult[] = shops.map((shop) => {
@@ -367,10 +466,14 @@ class AIService {
       let totalBasketPrice = 0;
 
       for (const req of requestedProducts) {
-        // Find matching product in shop's inventory
-        const matchedInv = shopItems.find((inv) =>
+        // Find all matching items in shop's inventory, prioritizing 1kg/retail matches if applicable
+        const candidates = shopItems.filter((inv) =>
           this.isProductMatching(inv, req.canonicalName)
         );
+        const matchedInv =
+          candidates.find((inv) => inv.quantity > 0 && inv.unit.toLowerCase() !== 'bag') ||
+          candidates.find((inv) => inv.quantity > 0) ||
+          candidates[0];
 
         if (matchedInv && matchedInv.quantity > 0) {
           const isSufficient = matchedInv.quantity >= req.quantity;

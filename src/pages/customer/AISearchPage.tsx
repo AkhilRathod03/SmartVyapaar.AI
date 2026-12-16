@@ -48,17 +48,23 @@ export const AISearchPage: React.FC = () => {
   const [filterType, setFilterType] = useState<'all' | 'delivery' | 'pickup'>('all');
   const [sortBy, setSortBy] = useState<'recommended' | 'price' | 'distance'>('recommended');
   const [callModalShop, setCallModalShop] = useState<Shop | null>(null);
+  const [requestedShopFilter, setRequestedShopFilter] = useState<string | null>(null);
 
   const navigate = useNavigate();
   const locationState = storage.getLocation();
 
   const executeSearch = (text: string) => {
     setIsSearching(true);
+    const { shopQuery } = aiService.extractShopFromQuery(text);
+    setRequestedShopFilter(shopQuery);
+
     const parsed = aiService.parseCustomerRequest(text);
     setParsedProducts(parsed);
 
     setTimeout(() => {
-      const results = aiService.searchAndRankShops(parsed);
+      const results = aiService.searchAndRankShops(parsed, {
+        shopQuery: shopQuery || undefined,
+      });
       setCompleteMatches(results.completeMatches);
       setPartialMatches(results.partialMatches);
       setSplitOrder(results.splitOrderOption);
@@ -88,7 +94,9 @@ export const AISearchPage: React.FC = () => {
       return p;
     });
     setParsedProducts(updated);
-    const results = aiService.searchAndRankShops(updated);
+    const results = aiService.searchAndRankShops(updated, {
+      shopQuery: requestedShopFilter || undefined,
+    });
     setCompleteMatches(results.completeMatches);
     setPartialMatches(results.partialMatches);
     setSplitOrder(results.splitOrderOption);
@@ -238,8 +246,31 @@ export const AISearchPage: React.FC = () => {
               ))}
             </div>
 
-            <div className="mt-3 pt-2 text-xs text-slate-500">
-              {isSearching ? t('searchingStatus') : `Found ${completeMatches.length + partialMatches.length} nearby stores with matching stock.`}
+            <div className="mt-3 pt-2 text-xs text-slate-500 flex items-center justify-between flex-wrap gap-2">
+              <span>
+                {isSearching
+                  ? t('searchingStatus')
+                  : `Found ${completeMatches.length + partialMatches.length} shop(s) with matching stock.`}
+              </span>
+              {requestedShopFilter && (
+                <span className="inline-flex items-center gap-1.5 bg-emerald-50 text-emerald-800 border border-emerald-200 px-2.5 py-0.5 rounded-full font-bold">
+                  <Store className="w-3 h-3" />
+                  <span>Store Filter: {requestedShopFilter}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const clean = aiService.extractShopFromQuery(searchInput).cleanQuery;
+                      setRequestedShopFilter(null);
+                      setSearchInput(clean);
+                      setSearchParams({ q: clean });
+                      executeSearch(clean);
+                    }}
+                    className="ml-1 text-emerald-700 hover:text-emerald-950 underline"
+                  >
+                    Clear
+                  </button>
+                </span>
+              )}
             </div>
           </div>
         )}
@@ -326,15 +357,38 @@ export const AISearchPage: React.FC = () => {
                       </div>
                     </div>
 
-                    {/* Available items */}
-                    <div className="my-3 p-3 bg-emerald-50/60 rounded-2xl border border-emerald-100 space-y-1.5 text-xs">
+                    {/* Available items with Quantity, Price & Live Stock */}
+                    <div className="my-3 p-3 bg-emerald-50/60 rounded-2xl border border-emerald-100 space-y-2 text-xs">
                       <span className="font-bold text-emerald-900 block">{t('available')}</span>
                       {res.availableItems.map((item, idx) => (
-                        <div key={idx} className="flex items-center justify-between text-slate-700">
-                          <span className="font-medium text-slate-900">
-                            ✓ {item.product.productName} ({item.requestedQuantity}x)
+                        <div key={idx} className="flex items-start justify-between gap-2 text-slate-700 bg-white/80 p-2 rounded-xl border border-emerald-100">
+                          <div>
+                            <span className="font-bold text-slate-900 block">
+                              ✓ {item.product.productName}
+                            </span>
+                            <div className="flex items-center gap-2 mt-0.5 flex-wrap text-[11px]">
+                              <span className="font-semibold text-slate-700">
+                                Qty: <strong>{item.requestedQuantity} {item.product.unit}</strong>
+                              </span>
+                              <span className="text-slate-400">•</span>
+                              <span className="text-slate-600">
+                                Price: <strong>₹{item.unitPrice}/{item.product.unit}</strong>
+                              </span>
+                              <span className="text-slate-400">•</span>
+                              <span
+                                className={`font-bold px-1.5 py-0.2 rounded ${
+                                  item.isSufficient
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : 'bg-amber-100 text-amber-800'
+                                }`}
+                              >
+                                Stock: {item.availableQuantity} {item.product.unit}
+                              </span>
+                            </div>
+                          </div>
+                          <span className="font-black text-emerald-700 text-sm shrink-0">
+                            ₹{item.itemTotal}
                           </span>
-                          <span className="font-bold text-slate-900">₹{item.itemTotal}</span>
                         </div>
                       ))}
                     </div>
@@ -459,13 +513,24 @@ export const AISearchPage: React.FC = () => {
                       </div>
                     </div>
 
-                    {/* Available items */}
-                    <div className="my-2 p-2.5 bg-slate-50 rounded-2xl space-y-1 text-xs">
+                    {/* Available items with Quantity, Price & Live Stock */}
+                    <div className="my-2 p-2.5 bg-slate-50 rounded-2xl space-y-1.5 text-xs">
                       <span className="font-bold text-emerald-800 block text-[11px]">{t('available')}</span>
                       {res.availableItems.map((item, idx) => (
-                        <div key={idx} className="flex justify-between text-slate-700">
-                          <span>✓ {item.product.productName}</span>
-                          <span className="font-semibold">₹{item.itemTotal}</span>
+                        <div key={idx} className="flex items-start justify-between gap-2 text-slate-700 bg-white p-2 rounded-xl border border-slate-200">
+                          <div>
+                            <span className="font-bold text-slate-900 block">✓ {item.product.productName}</span>
+                            <div className="text-[11px] text-slate-600 flex items-center gap-2 flex-wrap mt-0.5">
+                              <span>Qty: <strong>{item.requestedQuantity} {item.product.unit}</strong></span>
+                              <span>•</span>
+                              <span>Rate: ₹{item.unitPrice}</span>
+                              <span>•</span>
+                              <span className="font-bold text-emerald-700">
+                                Stock: {item.availableQuantity} {item.product.unit}
+                              </span>
+                            </div>
+                          </div>
+                          <span className="font-black text-slate-900 shrink-0">₹{item.itemTotal}</span>
                         </div>
                       ))}
                     </div>
@@ -500,6 +565,50 @@ export const AISearchPage: React.FC = () => {
                   </div>
                 </div>
               ))}
+            </div>
+          </div>
+        )}
+
+        {/* NO SHOPS FOUND / ITEM UNAVAILABLE EMPTY STATE */}
+        {!isSearching && filteredComplete.length === 0 && filteredPartial.length === 0 && (
+          <div className="bg-white rounded-3xl p-8 sm:p-10 border border-slate-200 shadow-sm text-center space-y-3">
+            <div className="w-14 h-14 rounded-2xl bg-slate-100 text-slate-400 flex items-center justify-center mx-auto">
+              <Store className="w-7 h-7" />
+            </div>
+            <h3 className="text-lg font-black text-slate-900">
+              {language === 'te'
+                ? 'షాపులు ఏవీ కనుగొనబడలేదు'
+                : language === 'hi'
+                ? 'कोई दुकान नहीं मिली'
+                : 'No shops found'}
+            </h3>
+            <p className="text-xs sm:text-sm text-slate-500 max-w-md mx-auto leading-relaxed">
+              {requestedShopFilter
+                ? `The requested item is currently unavailable or out of stock at "${requestedShopFilter}", or the store could not be matched.`
+                : `No local shops currently have stock matching "${searchInput}". Try checking all nearby stores or adjusting your query.`}
+            </p>
+            <div className="flex items-center justify-center gap-2 pt-2 flex-wrap">
+              {requestedShopFilter && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const clean = aiService.extractShopFromQuery(searchInput).cleanQuery;
+                    setRequestedShopFilter(null);
+                    setSearchInput(clean);
+                    setSearchParams({ q: clean });
+                    executeSearch(clean);
+                  }}
+                  className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs transition shadow-sm"
+                >
+                  Search All Nearby Shops
+                </button>
+              )}
+              <Link
+                to="/shops"
+                className="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs transition"
+              >
+                Browse Nearby Shops
+              </Link>
             </div>
           </div>
         )}

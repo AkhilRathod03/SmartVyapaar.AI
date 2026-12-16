@@ -243,6 +243,10 @@ export interface Order {
   // QR Code & Retrieval
   qrReference?: string;
   qrCodeDataUrl?: string;
+  remainingKhataBalance?: number;
+  khataTransactionId?: string;
+  khataQrReference?: string;
+  khataQrDataUrl?: string;
 
   voiceLog?: OrderVoiceLog[];
 }
@@ -278,6 +282,11 @@ export interface Transaction {
   orderId?: string;
   source?: 'live_voice_billing' | 'home_order' | 'pos' | 'khata';
   idempotencyKey?: string;
+  totalBill?: number;
+  paidAmount?: number;
+  khataDueAmount?: number;
+  orderQrDataUrl?: string;
+  khataQrDataUrl?: string;
 }
 
 export interface InvoiceRecord {
@@ -294,6 +303,10 @@ export interface InvoiceRecord {
   tax: number;
   deliveryFee: number;
   total: number;
+  paidAmount?: number;
+  remainingKhataBalance?: number;
+  orderQrDataUrl?: string;
+  khataQrDataUrl?: string;
   paymentMethod: 'cash' | 'upi' | 'qr' | 'online';
   paymentStatus: 'pending' | 'payment_initiated' | 'paid' | 'completed' | 'failed' | 'refunded';
   issuedAt: string;

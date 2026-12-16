@@ -111,6 +111,23 @@ class StorageService {
         }));
       }
     } catch {}
+
+    // Ensure any newly seeded shops & inventory items (e.g., Sri Vasavi Kirana) are merged cleanly
+    try {
+      const existingShops: Shop[] = JSON.parse(localStorage.getItem(STORAGE_KEYS.SHOPS) || '[]');
+      const existingShopIds = new Set(existingShops.map((s) => s.id));
+      const missingShops = INITIAL_SHOPS.filter((s) => !existingShopIds.has(s.id));
+      if (missingShops.length > 0) {
+        localStorage.setItem(STORAGE_KEYS.SHOPS, JSON.stringify([...existingShops, ...missingShops]));
+      }
+
+      const existingInv: InventoryItem[] = JSON.parse(localStorage.getItem(STORAGE_KEYS.INVENTORY) || '[]');
+      const existingInvIds = new Set(existingInv.map((i) => i.id));
+      const missingInv = INITIAL_INVENTORY.filter((i) => !existingInvIds.has(i.id));
+      if (missingInv.length > 0) {
+        localStorage.setItem(STORAGE_KEYS.INVENTORY, JSON.stringify([...existingInv, ...missingInv]));
+      }
+    } catch {}
   }
 
   public subscribe(listener: () => void) {
@@ -480,6 +497,48 @@ class StorageService {
     return updated;
   }
 
+  public markWaitingForPartner(
+    orderId: string,
+    voiceMeta?: { verifiedByVoice?: boolean; speakerConfidence?: number; spokenText?: string }
+  ): Order | undefined {
+    let updated: Order | undefined;
+    const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const all = this.getOrders().map((order) => {
+      if (order.id === orderId || order.orderNumber === orderId) {
+        const history = order.statusHistory ? [...order.statusHistory] : [];
+        history.push({ status: 'waiting_for_partner', timestamp: nowTime, note: 'Order packed and waiting for delivery partner' });
+        const voiceLog = order.voiceLog ? [...order.voiceLog] : [];
+        if (voiceMeta?.spokenText) {
+          voiceLog.push({
+            timestamp: nowTime,
+            speaker: 'shopkeeper',
+            text: voiceMeta.spokenText,
+            speakerConfidence: voiceMeta.speakerConfidence,
+            verifiedSpeaker: voiceMeta.verifiedByVoice,
+          });
+        }
+        updated = {
+          ...order,
+          status: 'waiting_for_partner',
+          readyAt: order.readyAt || nowTime,
+          waitingPartnerStartTime: order.waitingPartnerStartTime || Date.now(),
+          estimatedTime: 'Packed & waiting for delivery partner',
+          statusHistory: history,
+          voiceLog,
+          lastUpdatedStatus: nowTime,
+        };
+        return updated;
+      }
+      return order;
+    });
+    localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(all));
+    if (updated) {
+      this.emitCustomerNotificationForOrder(updated, 'waiting_for_partner', voiceMeta);
+    }
+    this.notify();
+    return updated;
+  }
+
   public assignDeliveryPartner(orderId: string, partnerId: string): Order | undefined {
     const partner = this.getDeliveryPartnerById(partnerId);
     if (!partner) return undefined;
@@ -599,6 +658,18 @@ class StorageService {
       messageEn = `Your order #${order.orderNumber} is packed and ready for handover/pickup at ${order.shopName}.`;
       messageTe = `మీ ఆర్డర్ #${order.orderNumber} ప్యాక్ అయ్యి హ్యాండోవర్ / డెలివరీ కోసం సిద్ధంగా ఉంది.`;
       messageHi = `आपका ऑर्डर #${order.orderNumber} पैक हो गया है और हैंडओवर के लिए तैयार है।`;
+    } else if (status === 'waiting_for_partner') {
+      type = 'ready';
+      title = `Waiting for Delivery Partner (#${order.orderNumber})`;
+      messageEn = `Your order #${order.orderNumber} from ${order.shopName} is packed and waiting for a delivery partner.`;
+      messageTe = `${order.shopName} లో మీ ఆర్డర్ #${order.orderNumber} ప్యాక్ అయ్యింది — డెలివరీ పార్టనర్ కోసం చూస్తున్నాము.`;
+      messageHi = `${order.shopName} में आपका ऑर्डर #${order.orderNumber} पैक हो गया है और डिलीवरी पार्टनर का इंतजार कर रहा है।`;
+    } else if (status === 'delivered') {
+      type = 'completed';
+      title = `Handed Over to Customer (#${order.orderNumber})`;
+      messageEn = `Your order #${order.orderNumber} has been handed over to customer by ${order.shopName}. Thank you for shopping!`;
+      messageTe = `మీ ఆర్డర్ #${order.orderNumber} కస్టమర్‌కు అందజేయబడింది. ${order.shopName} లో కొనుగోలు చేసినందుకు ధన్యవాదాలు!`;
+      messageHi = `आपका ऑर्डर #${order.orderNumber} ग्राहक को सौंप दिया गया है। ${order.shopName} से खरीदारी के लिए धन्यवाद!`;
     } else if (status === 'out_for_delivery') {
       type = 'out_for_delivery';
       title = `Out for Delivery (#${order.orderNumber})`;
@@ -686,6 +757,71 @@ class StorageService {
     if (updated) {
       this.emitCustomerNotificationForOrder(updated, 'out_for_delivery', voiceMeta);
     }
+    this.notify();
+    return updated;
+  }
+
+  public handOverToCustomer(
+    orderId: string,
+    voiceMeta?: { verifiedByVoice?: boolean; speakerConfidence?: number; spokenText?: string }
+  ): Order | undefined {
+    let updated: Order | undefined;
+    const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const all = this.getOrders().map((order) => {
+      if (order.id === orderId || order.orderNumber === orderId) {
+        const history = order.statusHistory ? [...order.statusHistory] : [];
+        history.push({ status: 'delivered', timestamp: nowTime, note: 'Order handed over to customer (voice verified)' });
+        history.push({ status: 'completed', timestamp: nowTime, note: 'Order completed after handover to customer' });
+        const voiceLog = order.voiceLog ? [...order.voiceLog] : [];
+        if (voiceMeta?.spokenText) {
+          voiceLog.push({
+            timestamp: nowTime,
+            speaker: 'shopkeeper',
+            text: voiceMeta.spokenText,
+            speakerConfidence: voiceMeta.speakerConfidence,
+            verifiedSpeaker: voiceMeta.verifiedByVoice,
+          });
+        }
+        updated = {
+          ...order,
+          status: 'completed',
+          paymentStatus: 'completed',
+          paymentVerified: true,
+          paidAmount: order.paidAmount ?? order.total,
+          deliveredAt: nowTime,
+          completedAt: nowTime,
+          estimatedTime: 'Handed over to customer ✅',
+          statusHistory: history,
+          voiceLog,
+          lastUpdatedStatus: nowTime,
+        };
+        return updated;
+      }
+      return order;
+    });
+    localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(all));
+
+    if (updated) {
+      const existingTxns = this.getTransactions(updated.shopId);
+      if (!existingTxns.some((t) => t.orderId === updated!.id)) {
+        this.addTransaction({
+          shopId: updated.shopId,
+          orderId: updated.id,
+          date: 'Today',
+          type: updated.paymentMethod === 'cash' ? 'cash' : 'upi',
+          itemsSummary: `Handover #${updated.orderNumber}: ${updated.items
+            .map((i) => `${i.quantity}x ${i.productName}`)
+            .join(', ')}`,
+          amount: updated.paidAmount ?? updated.total,
+          totalBill: updated.total,
+          paidAmount: updated.paidAmount ?? updated.total,
+          customerName: updated.customerName,
+          source: 'live_voice_billing',
+        });
+      }
+      this.emitCustomerNotificationForOrder(updated, 'delivered', voiceMeta);
+    }
+
     this.notify();
     return updated;
   }
@@ -1214,6 +1350,23 @@ class StorageService {
         localStorage.setItem(STORAGE_KEYS.IDEMPOTENCY_KEYS, JSON.stringify(next));
       }
     } catch {}
+
+    // Ensure any newly seeded shops & inventory items (e.g., Sri Vasavi Kirana) are merged cleanly
+    try {
+      const existingShops: Shop[] = JSON.parse(localStorage.getItem(STORAGE_KEYS.SHOPS) || '[]');
+      const existingShopIds = new Set(existingShops.map((s) => s.id));
+      const missingShops = INITIAL_SHOPS.filter((s) => !existingShopIds.has(s.id));
+      if (missingShops.length > 0) {
+        localStorage.setItem(STORAGE_KEYS.SHOPS, JSON.stringify([...existingShops, ...missingShops]));
+      }
+
+      const existingInv: InventoryItem[] = JSON.parse(localStorage.getItem(STORAGE_KEYS.INVENTORY) || '[]');
+      const existingInvIds = new Set(existingInv.map((i) => i.id));
+      const missingInv = INITIAL_INVENTORY.filter((i) => !existingInvIds.has(i.id));
+      if (missingInv.length > 0) {
+        localStorage.setItem(STORAGE_KEYS.INVENTORY, JSON.stringify([...existingInv, ...missingInv]));
+      }
+    } catch {}
   }
 
   private appendInventoryHistory(records: InventoryTransactionRecord[]) {
@@ -1224,6 +1377,23 @@ class StorageService {
         STORAGE_KEYS.INVENTORY_HISTORY,
         JSON.stringify([...records, ...existing].slice(0, 200))
       );
+    } catch {}
+
+    // Ensure any newly seeded shops & inventory items (e.g., Sri Vasavi Kirana) are merged cleanly
+    try {
+      const existingShops: Shop[] = JSON.parse(localStorage.getItem(STORAGE_KEYS.SHOPS) || '[]');
+      const existingShopIds = new Set(existingShops.map((s) => s.id));
+      const missingShops = INITIAL_SHOPS.filter((s) => !existingShopIds.has(s.id));
+      if (missingShops.length > 0) {
+        localStorage.setItem(STORAGE_KEYS.SHOPS, JSON.stringify([...existingShops, ...missingShops]));
+      }
+
+      const existingInv: InventoryItem[] = JSON.parse(localStorage.getItem(STORAGE_KEYS.INVENTORY) || '[]');
+      const existingInvIds = new Set(existingInv.map((i) => i.id));
+      const missingInv = INITIAL_INVENTORY.filter((i) => !existingInvIds.has(i.id));
+      if (missingInv.length > 0) {
+        localStorage.setItem(STORAGE_KEYS.INVENTORY, JSON.stringify([...existingInv, ...missingInv]));
+      }
     } catch {}
   }
 
@@ -1505,6 +1675,304 @@ class StorageService {
 
     this.notify();
     return { order: completedOrder, invoice };
+  }
+
+  /**
+   * Customer Accepted Bill -> Spot QR Billing with Optional Partial Payment & Unique Khata QR
+   * - Generates verified Order Payment QR & Scannable Bill QR (/order-status/:orderId)
+   * - Saves Completed Bill to Shopkeeper Sales & Sales PDF (showing Total Bill & Amount Paid)
+   * - If paidNow < total, puts remaining balance into Customer Khata with a UNIQUE Khata QR Code
+   */
+  public async finalizeSpotBillWithPartialAndKhata(params: {
+    draft: UnifiedDraftBill;
+    paidNowAmount: number;
+    paymentMethod: 'cash' | 'upi' | 'qr' | 'online';
+    idempotencyKey?: string;
+  }): Promise<{
+    order: Order;
+    invoice: InvoiceRecord;
+    orderQrDataUrl: string;
+    spotPayQrDataUrl: string;
+    khataTxn?: KhataTransaction;
+    khataQrDataUrl?: string;
+    khataQrReference?: string;
+    paidAmount: number;
+    remainingKhataBalance: number;
+  }> {
+    const { draft, paidNowAmount, paymentMethod, idempotencyKey } = params;
+
+    if (idempotencyKey && this.isIdempotencyKeyProcessed(idempotencyKey)) {
+      const existingOrder = this.getOrders().find((o) => o.idempotencyKey === idempotencyKey);
+      const existingInvoice = this.getInvoices().find(
+        (inv) => existingOrder && inv.orderId === existingOrder.id
+      );
+      if (existingOrder && existingInvoice) {
+        return {
+          order: existingOrder,
+          invoice: existingInvoice,
+          orderQrDataUrl: existingOrder.qrCodeDataUrl || '',
+          spotPayQrDataUrl: existingOrder.qrCodeDataUrl || '',
+          khataQrDataUrl: existingOrder.khataQrDataUrl,
+          khataQrReference: existingOrder.khataQrReference,
+          paidAmount: existingOrder.paidAmount ?? existingOrder.total,
+          remainingKhataBalance: existingOrder.remainingKhataBalance || 0,
+        };
+      }
+    }
+
+    const shop = this.getShopById(draft.shopId) || this.getShops()[0];
+    const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const orderNumber = `IMP-${Math.floor(100 + Math.random() * 900)}`;
+    const invoiceNumber = `INV-IMP-${Math.floor(1000 + Math.random() * 9000)}`;
+    const orderId = `ord-${Date.now()}`;
+
+    const total = Math.max(0, draft.total);
+    const paidAmount = Math.min(total, Math.max(0, Math.round(paidNowAmount)));
+    const remainingKhataBalance = Math.max(0, total - paidAmount);
+
+    // Generate Scannable Order Bill QR (scans open /order-status/:orderId with full payment & khata breakdown)
+    const { dataUrl: orderQrDataUrl } = await qrService.generateOrderQR(orderId);
+    // Generate Spot UPI Pay QR for the paid amount (or total if full)
+    const { dataUrl: spotPayQrDataUrl } = await qrService.generateBillPaymentQR({
+      shopName: shop.name,
+      phone: shop.phone,
+      amount: paidAmount > 0 ? paidAmount : total,
+      billNumber: invoiceNumber,
+    });
+
+    let khataTxn: KhataTransaction | undefined;
+    let khataQrDataUrl: string | undefined;
+    let khataQrReference: string | undefined;
+
+    // Move remaining unpaid balance to Customer Khata with a unique QR code
+    if (remainingKhataBalance > 0) {
+      const customers = this.getCustomers();
+      const targetCustomer =
+        customers.find(
+          (c) =>
+            c.name.toLowerCase().includes((draft.customerName || '').toLowerCase()) ||
+            c.phone.replace(/\D/g, '').endsWith((draft.customerPhone || '').replace(/\D/g, '').slice(-8))
+        ) || customers[0];
+
+      const prevBal = targetCustomer ? targetCustomer.khataBalance : 0;
+      const newBal = prevBal + remainingKhataBalance;
+      const khataId = `kht-${Date.now()}`;
+
+      if (targetCustomer) {
+        this.updateCustomerKhataBalance(targetCustomer.id, newBal);
+      }
+
+      const uniqueQr = await qrService.generateUniqueKhataTxnQR({
+        customerId: targetCustomer?.id || 'cust-1',
+        khataTxnId: khataId,
+        balanceDue: remainingKhataBalance,
+        billNumber: invoiceNumber,
+      });
+
+      khataQrDataUrl = uniqueQr.dataUrl;
+      khataQrReference = uniqueQr.qrReference;
+
+      khataTxn = {
+        id: khataId,
+        shopId: shop.id,
+        customerId: targetCustomer?.id || 'cust-1',
+        customerName: targetCustomer?.name || draft.customerName || 'Customer',
+        date: 'Today',
+        itemDescription: `Remaining Due from ${invoiceNumber} (${draft.items
+          .map((i) => `${i.quantity}x ${i.productName.split('(')[0].trim()}`)
+          .join(', ')})`,
+        items: draft.items.map((i) => ({
+          name: i.productName,
+          quantity: i.quantity,
+          price: i.totalPrice,
+        })),
+        debit: remainingKhataBalance,
+        credit: 0,
+        previousBalance: prevBal,
+        remainingBalance: newBal,
+        paymentMethod: paymentMethod === 'online' ? 'bank_transfer' : paymentMethod,
+        paymentStatus: paidAmount > 0 ? 'partial' : 'due',
+        billNumber: invoiceNumber,
+        notes: `Total Bill ₹${total} | Paid on Spot ₹${paidAmount} | Remaining Khata ₹${remainingKhataBalance} | QR Ref: ${khataQrReference}`,
+      };
+
+      const existingKhata = this.getKhata();
+      localStorage.setItem(STORAGE_KEYS.KHATA, JSON.stringify([khataTxn, ...existingKhata]));
+    }
+
+    const orderItems = draft.items.map((it) => ({
+      productName: it.productName,
+      quantity: it.quantity,
+      unitPrice: it.unitPrice,
+      totalPrice: it.totalPrice,
+      isAvailable: true,
+      unit: it.unit,
+    }));
+
+    const completedOrder: Order = {
+      id: orderId,
+      orderNumber,
+      invoiceNumber,
+      shopId: shop.id,
+      shopName: shop.name,
+      customerName: draft.customerName || 'Akhil Kumar',
+      customerPhone: draft.customerPhone || '+91 98765 43210',
+      deliveryAddress:
+        draft.orderType === 'delivery' ? draft.deliveryAddress : `Spot Pickup • ${shop.name}`,
+      orderType: draft.orderType,
+      items: orderItems,
+      subtotal: draft.subtotal,
+      deliveryFee: draft.deliveryFee || 0,
+      discount: draft.discount || 0,
+      tax: draft.tax || 0,
+      total,
+      status: 'completed',
+      createdAt: nowTime,
+      completedAt: nowTime,
+      deliveredAt: nowTime,
+      estimatedTime:
+        remainingKhataBalance > 0
+          ? `Paid ₹${paidAmount} • ₹${remainingKhataBalance} added to Khata`
+          : `Paid Full ₹${paidAmount} on Spot ✅`,
+      notes: 'Spot QR Bill Confirmed via IMPULX AI',
+      orderSource: 'IMPULX AI Voice/Text',
+      paymentMethod,
+      paymentStatus: remainingKhataBalance === 0 ? 'completed' : 'pending',
+      paymentVerified: remainingKhataBalance === 0,
+      paidAmount,
+      remainingKhataBalance,
+      khataTransactionId: khataTxn?.id,
+      khataQrReference,
+      khataQrDataUrl,
+      qrReference: `IMPULX-${invoiceNumber}`,
+      qrCodeDataUrl: orderQrDataUrl,
+      idempotencyKey,
+      statusHistory: [
+        {
+          status: 'completed',
+          timestamp: nowTime,
+          note:
+            remainingKhataBalance > 0
+              ? `Bill ${invoiceNumber} finalized: Paid ₹${paidAmount} on spot, ₹${remainingKhataBalance} to Khata`
+              : `Bill ${invoiceNumber} paid in full (₹${paidAmount}) on spot`,
+        },
+      ],
+    };
+
+    const invoice: InvoiceRecord = {
+      id: `inv-${Date.now()}`,
+      invoiceNumber,
+      orderId,
+      shopId: shop.id,
+      shopName: shop.name,
+      customerName: completedOrder.customerName,
+      customerPhone: completedOrder.customerPhone,
+      items: orderItems,
+      subtotal: draft.subtotal,
+      discount: draft.discount || 0,
+      tax: draft.tax || 0,
+      deliveryFee: draft.deliveryFee || 0,
+      total,
+      paidAmount,
+      remainingKhataBalance,
+      orderQrDataUrl,
+      khataQrDataUrl,
+      paymentMethod,
+      paymentStatus: remainingKhataBalance === 0 ? 'paid' : 'pending',
+      issuedAt: new Date().toLocaleString(),
+      mode: draft.mode === 'mode_a' ? 'mode_a_in_shop' : 'mode_b_home_order',
+    };
+
+    // 1. Save Completed Order
+    const allOrders = this.getOrders();
+    allOrders.unshift(completedOrder);
+    localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(allOrders));
+
+    // 2. Save Invoice
+    const allInvoices = this.getInvoices();
+    allInvoices.unshift(invoice);
+    localStorage.setItem(STORAGE_KEYS.INVOICES, JSON.stringify(allInvoices));
+
+    // 3. Save Completed Bill Transaction directly to Shopkeeper Sales Ledger & Sales PDF
+    this.addTransaction({
+      shopId: shop.id,
+      date: 'Today',
+      type: paidAmount === 0 ? 'khata_credit' : paymentMethod === 'cash' ? 'cash' : 'upi',
+      customerName: completedOrder.customerName,
+      amount: paidAmount,
+      totalBill: total,
+      paidAmount,
+      khataDueAmount: remainingKhataBalance,
+      itemsSummary: orderItems.map((i) => `${i.quantity}x ${i.productName}`).join(', '),
+      invoiceNumber,
+      orderId,
+      source: 'live_voice_billing',
+      orderQrDataUrl,
+      khataQrDataUrl,
+      idempotencyKey,
+    });
+
+    // 4. Deduct shop inventory atomically once
+    this.deductShopInventoryAtomic(shop.id, draft.items, orderId, 'sale_deduction');
+    this.recordIdempotencyKey(idempotencyKey);
+
+    // 5. Notify Customer (Text + Voice)
+    const notif: CustomerNotification = {
+      id: `notif-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      orderId,
+      orderNumber,
+      shopId: shop.id,
+      shopName: shop.name,
+      customerName: completedOrder.customerName,
+      customerPhone: completedOrder.customerPhone,
+      type: 'completed',
+      title: `Bill #${invoiceNumber} Finalized`,
+      messageEn:
+        remainingKhataBalance > 0
+          ? `Paid ₹${paidAmount} of ₹${total} at ${shop.name}. Remaining ₹${remainingKhataBalance} added to Khata with QR.`
+          : `Paid ₹${paidAmount} in full at ${shop.name}. Bill #${invoiceNumber} recorded.`,
+      messageTe:
+        remainingKhataBalance > 0
+          ? `${shop.name} లో మొత్తం ₹${total} బిల్లుకు ₹${paidAmount} చెల్లించబడింది. మిగిలిన ₹${remainingKhataBalance} ఖాతాలోకి QR తో చేర్చబడింది.`
+          : `${shop.name} లో ₹${paidAmount} పూర్తిగా చెల్లించబడింది.`,
+      messageHi:
+        remainingKhataBalance > 0
+          ? `${shop.name} में ₹${total} बिल में से ₹${paidAmount} का भुगतान हुआ। शेष ₹${remainingKhataBalance} खाता QR में जोड़ा गया।`
+          : `${shop.name} में ₹${paidAmount} का पूरा भुगतान हो गया।`,
+      voiceTextEn:
+        remainingKhataBalance > 0
+          ? `Paid ${paidAmount} rupees. Remaining ${remainingKhataBalance} rupees added to your Khata.`
+          : `Paid ${paidAmount} rupees in full. Your bill is saved.`,
+      voiceTextTe:
+        remainingKhataBalance > 0
+          ? `₹${paidAmount} చెల్లించబడింది. మిగిలిన ₹${remainingKhataBalance} ఖాతాలోకి చేర్చబడింది.`
+          : `₹${paidAmount} పూర్తిగా చెల్లించబడింది.`,
+      voiceTextHi:
+        remainingKhataBalance > 0
+          ? `₹${paidAmount} जमा हो गए। बाकी ₹${remainingKhataBalance} खाते में जुड़ गए।`
+          : `₹${paidAmount} का पूरा भुगतान हो गया।`,
+      timestamp: nowTime,
+      isRead: false,
+      verifiedByVoice: true,
+    };
+    const existingNotifs = this.getCustomerNotifications();
+    localStorage.setItem(
+      STORAGE_KEYS.CUSTOMER_NOTIFICATIONS,
+      JSON.stringify([notif, ...existingNotifs].slice(0, 35))
+    );
+
+    this.notify();
+    return {
+      order: completedOrder,
+      invoice,
+      orderQrDataUrl,
+      spotPayQrDataUrl,
+      khataTxn,
+      khataQrDataUrl,
+      khataQrReference,
+      paidAmount,
+      remainingKhataBalance,
+    };
   }
 
   // RESET

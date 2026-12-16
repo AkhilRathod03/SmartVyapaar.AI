@@ -15,8 +15,12 @@ import {
   Volume2,
   VolumeX,
   ShieldCheck,
+  Download,
+  QrCode,
+  BookOpen,
 } from 'lucide-react';
 import { storage } from '../../services/storageService';
+import { pdfService } from '../../services/pdfService';
 import { Order, OrderStatus } from '../../types';
 import { useLanguage } from '../../context/LanguageContext';
 
@@ -91,7 +95,10 @@ export const OrderStatusPage: React.FC = () => {
   ];
 
   const getStepIndex = (status: OrderStatus) => {
-    if (status === 'rejected') return -1;
+    if (status === 'rejected' || status === 'cancelled') return -1;
+    if (status === 'waiting_for_partner' || status === 'partner_assigned') return 3;
+    if (status === 'picked_up') return 4;
+    if (status === 'delivered') return 5;
     return statusSteps.findIndex((s) => s.key === status);
   };
 
@@ -129,12 +136,12 @@ export const OrderStatusPage: React.FC = () => {
         ? 'दुकानदार: "हाँ सामान उपलब्ध है और 5 मिनट में पैक कर रहा हूँ!" — पैकिंग चल रही है।'
         : 'Shopkeeper: "Yeah your items are there and ready for the packaging (Estimated 5 mins)!"';
     }
-    if (order.status === 'ready') {
+    if (order.status === 'ready' || order.status === 'waiting_for_partner' || order.status === 'partner_assigned') {
       return language === 'te'
         ? 'దుకాణదారుడు: "ప్యాకింగ్ అయిపోయింది, డెలివరీ పార్టనర్ కోసం సిద్ధంగా ఉంది!"'
         : language === 'hi'
         ? 'दुकानदार: "सामान पैक हो गया है, डिलीवरी पार्टनर का इंतजार है!"'
-        : 'Shopkeeper: "Items have been packed and are ready for delivery, waiting for delivery partner."';
+        : 'Shopkeeper: "Items have been packed and are ready, waiting for delivery partner."';
     }
     if (order.status === 'out_for_delivery') {
       return language === 'te'
@@ -237,6 +244,96 @@ export const OrderStatusPage: React.FC = () => {
               </button>
             </div>
           </div>
+
+          {/* SPOT BILL, PAYMENT & UNIQUE KHATA QR CARD */}
+          {(order.invoiceNumber || order.qrCodeDataUrl || (order.remainingKhataBalance ?? 0) > 0) && (
+            <div className="my-5 p-4 sm:p-5 rounded-2xl bg-slate-50 border border-slate-200 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <span className="text-[10px] font-black uppercase tracking-wider text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded">
+                    Spot Payment &amp; Verified Bill
+                  </span>
+                  <h3 className="text-sm sm:text-base font-black text-slate-900 mt-1">
+                    {order.invoiceNumber ? `Invoice ${order.invoiceNumber}` : `Bill #${order.orderNumber}`}
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const shop = storage.getShopById(order.shopId);
+                    if (shop) {
+                      pdfService.generateOrderInvoicePDF(order, shop, order.qrCodeDataUrl);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 text-xs font-bold px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white transition self-start sm:self-auto"
+                >
+                  <Download className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>Download Bill PDF</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2.5 bg-white rounded-xl p-3 border border-slate-200 text-center">
+                <div>
+                  <span className="text-[10px] font-bold uppercase text-slate-400 block">Total Bill</span>
+                  <span className="text-base font-black text-slate-900">₹{order.total}</span>
+                </div>
+                <div>
+                  <span className="text-[10px] font-bold uppercase text-emerald-600 block">Amount Paid</span>
+                  <span className="text-base font-black text-emerald-700">
+                    ₹{order.paidAmount ?? (order.paymentStatus === 'paid' ? order.total : 0)}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[10px] font-bold uppercase text-amber-600 block">Khata Balance</span>
+                  <span className="text-base font-black text-amber-700">
+                    ₹{order.remainingKhataBalance ?? 0}
+                  </span>
+                </div>
+              </div>
+
+              {(order.qrCodeDataUrl || (order.khataQrDataUrl && (order.remainingKhataBalance ?? 0) > 0)) && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {order.qrCodeDataUrl && (
+                    <div className="p-3 rounded-xl bg-white border border-emerald-200 flex items-center gap-3">
+                      <img
+                        src={order.qrCodeDataUrl}
+                        alt="Verified Order Bill QR"
+                        className="w-20 h-20 rounded-lg border border-slate-100 shrink-0"
+                      />
+                      <div className="text-xs space-y-1">
+                        <div className="font-black text-emerald-900 flex items-center gap-1">
+                          <QrCode className="w-3.5 h-3.5 text-emerald-600" />
+                          <span>Verified Order QR</span>
+                        </div>
+                        <p className="text-[11px] text-slate-500">
+                          Scan at store anytime to verify ₹{order.paidAmount ?? order.total} paid.
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  {order.khataQrDataUrl && (order.remainingKhataBalance ?? 0) > 0 && (
+                    <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 flex items-center gap-3">
+                      <img
+                        src={order.khataQrDataUrl}
+                        alt="Unique Khata Balance QR"
+                        className="w-20 h-20 rounded-lg border border-white bg-white shrink-0"
+                      />
+                      <div className="text-xs space-y-1">
+                        <div className="font-black text-amber-900 flex items-center gap-1">
+                          <BookOpen className="w-3.5 h-3.5 text-amber-600" />
+                          <span>Unique Khata QR</span>
+                        </div>
+                        <p className="text-[11px] text-amber-800">
+                          Remaining ₹{order.remainingKhataBalance} added to Khata. Scan to settle balance.
+                        </p>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* ORDER STATUS PROGRESSION */}
           <div className="py-6 border-b border-slate-100">

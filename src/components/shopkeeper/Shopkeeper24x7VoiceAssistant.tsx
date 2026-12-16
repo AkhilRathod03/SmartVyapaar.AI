@@ -388,6 +388,7 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
       const recognition = new SpeechRecognition();
       recognition.continuous = true;
       recognition.interimResults = true;
+      recognition.maxAlternatives = 3;
       recognition.lang = voiceLang;
       recognitionRef.current = recognition;
 
@@ -403,27 +404,56 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
 
         let interim = '';
         let final = '';
+        const finalAlternatives: string[] = [];
 
         for (let i = event.resultIndex; i < event.results.length; ++i) {
-          if (event.results[i].isFinal) {
-            final += event.results[i][0].transcript;
+          const res = event.results[i];
+          if (res.isFinal) {
+            final += res[0].transcript;
+            for (let k = 0; k < res.length; k++) {
+              const alt = (res[k]?.transcript || '').trim();
+              if (alt) finalAlternatives.push(alt);
+            }
           } else {
-            interim += event.results[i][0].transcript;
+            interim += res[0].transcript;
           }
         }
 
-        const currentText = (final || interim).trim();
-        if (currentText) {
-          transcriptRef.current = currentText;
-          setInterimTranscript(currentText);
+        // In noisy rush-public shops, pick the speech hypothesis that cleanly matches a command
+        let chosenText = (final || interim).trim();
+        if (final && finalAlternatives.length > 1) {
+          const liveOrders = storage.getOrders(shop.id);
+          let bestAlt = chosenText;
+          let bestScore = -1;
+          for (const alt of finalAlternatives) {
+            const probe = voiceBiometrics.analyzeUtteranceContext({
+              spokenText: alt,
+              shopId: shop.id,
+              orders: liveOrders,
+            });
+            const score = probe.isOrderAction ? probe.intentSequence.length * 10 + 5 : 0;
+            if (score > bestScore) {
+              bestScore = score;
+              bestAlt = alt;
+            }
+          }
+          chosenText = bestAlt;
+        }
 
-          // Fast debounce (650ms) to respond promptly
+        if (chosenText) {
+          transcriptRef.current = chosenText;
+          setInterimTranscript(chosenText);
+
+          // Fast debounce (600ms) for snappy response even in busy rush crowds
           if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
           silenceTimerRef.current = setTimeout(() => {
-            if (transcriptRef.current.trim().length > 1) {
-              handleProcessShopkeeperVoice(transcriptRef.current.trim());
+            const spokenBatch = transcriptRef.current.trim();
+            transcriptRef.current = '';
+            setInterimTranscript('');
+            if (spokenBatch.length > 1) {
+              handleProcessShopkeeperVoice(spokenBatch);
             }
-          }, 650);
+          }, 600);
         }
       };
 
@@ -555,7 +585,8 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
             (o) =>
               o.status === 'shop_accepted' ||
               o.status === 'preparing' ||
-              o.status === 'ready'
+              o.status === 'ready' ||
+              o.status === 'waiting_for_partner'
           );
 
       if (pendingOrder) {
@@ -839,7 +870,7 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
     };
   };
 
-  // Execute an authorized order action against the exact target order and notify customer (voice + text)
+  // Execute an authorized order action (single or multi-step sequence) against the exact target order and notify customer (voice + text)
   const executeVerifiedOrderAction = (
     analyzed: AnalyzedVoiceCommand,
     spokenText: string,
@@ -854,91 +885,159 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
       spokenText,
     };
 
+    const steps =
+      analyzed.intentSequence && analyzed.intentSequence.length > 0
+        ? analyzed.intentSequence
+        : [analyzed.intent];
+
     const replyTag = `#${targetOrder.orderNumber} (${targetOrder.customerName})`;
+    const completedSummaries: string[] = [];
     let aiReply = '';
     let ttsAudio = '';
 
     stopListening();
 
-    if (analyzed.intent === 'handover_shipped') {
-      storage.handOverOrder(targetOrder.id, voiceMeta);
-      aiReply =
-        detected.dialect === 'te'
-          ? `${replyTag} ఆర్డర్ డెలివరీ పార్టనర్‌కు ఇవ్వబడింది. కస్టమర్‌కు వాయిస్ మరియు టెక్స్ట్ నోటిఫికేషన్ పంపబడింది! 🛵`
-          : detected.dialect === 'tenglish'
-            ? `${replyTag} dispatch ayindi! Customer ki voice & text notification pampam. 🛵`
-            : detected.dialect === 'hi' || detected.dialect === 'hinglish'
-              ? `ऑर्डर ${replyTag} डिलीवरी पार्टनर को सौंप दिया गया है। ग्राहक को वॉइस और टेक्स्ट सूचना भेज दी गई है! 🛵`
-              : `Order ${replyTag} handed over for delivery! Customer notified via voice & text. 🛵`;
-    } else if (analyzed.intent === 'ready_for_handover') {
-      storage.markOrderReady(targetOrder.id, voiceMeta);
-      aiReply =
-        detected.dialect === 'te'
-          ? `${replyTag} ప్యాకింగ్ పూర్తయింది — హ్యాండోవర్ / డెలివరీ కోసం సిద్ధంగా ఉందని కస్టమర్‌కు వాయిస్ & టెక్స్ట్ అప్‌డేట్ పంపాను.`
-          : detected.dialect === 'tenglish'
-            ? `${replyTag} pack ayipoyindi! Ready for handover ani customer ki notification pampam.`
-            : detected.dialect === 'hi' || detected.dialect === 'hinglish'
-              ? `ऑर्डर ${replyTag} पैक होकर हैंडओवर के लिए तैयार है। ग्राहक को वॉइस और टेक्स्ट अलर्ट भेज दिया गया है।`
-              : `Order ${replyTag} marked ready for handover! Customer notified via voice & text.`;
-    } else if (analyzed.intent === 'start_preparing') {
-      const mins = analyzed.prepMinutes || 5;
-      storage.startPackingOrder(targetOrder.id, mins, voiceMeta);
-      aiReply =
-        detected.dialect === 'te'
-          ? `${replyTag} ప్యాకింగ్ (${mins} నిమిషాల టైమర్) మొదలైంది. కస్టమర్‌కు వాయిస్ మరియు టెక్స్ట్ ద్వారా తెలియజేశాను.`
-          : detected.dialect === 'tenglish'
-            ? `${replyTag} packing start ayindi (${mins} mins)! Customer ki live update pampam.`
-            : detected.dialect === 'hi' || detected.dialect === 'hinglish'
-              ? `ऑर्डर ${replyTag} की पैकिंग (${mins} मिनट) शुरू हो गई है। ग्राहक को वॉइस और टेक्स्ट से सूचित कर दिया गया है।`
-              : `Started preparing order ${replyTag} (${mins} mins timer). Customer notified via voice & text.`;
-    } else if (analyzed.intent === 'accept_order') {
-      storage.acceptOrder(targetOrder.id, voiceMeta);
-      storage.startPackingOrder(targetOrder.id, analyzed.prepMinutes || 5, voiceMeta);
+    for (const step of steps) {
+      if (step === 'accept_order') {
+        storage.acceptOrder(targetOrder.id, voiceMeta);
+        completedSummaries.push('Accepted');
+      } else if (step === 'start_preparing') {
+        const mins = analyzed.prepMinutes || 5;
+        storage.startPackingOrder(targetOrder.id, mins, voiceMeta);
+        completedSummaries.push(`Packing (${mins} mins)`);
+      } else if (step === 'ready_for_handover') {
+        storage.markOrderReady(targetOrder.id, voiceMeta);
+        completedSummaries.push('Packed & Ready');
+      } else if (step === 'waiting_for_partner') {
+        storage.markWaitingForPartner(targetOrder.id, voiceMeta);
+        completedSummaries.push('Waiting for Delivery Partner');
+      } else if (step === 'assign_partner') {
+        const partners = storage.getDeliveryPartners();
+        const matchedPartner =
+          (analyzed.partnerNameHint &&
+            partners.find((p) =>
+              p.name.toLowerCase().includes(analyzed.partnerNameHint!.toLowerCase())
+            )) ||
+          partners.find((p) => p.status === 'available') ||
+          partners[0];
+        if (matchedPartner) {
+          storage.assignDeliveryPartner(targetOrder.id, matchedPartner.id);
+          completedSummaries.push(`Partner ${matchedPartner.name} Assigned`);
+        } else {
+          completedSummaries.push('No Partner Free');
+        }
+      } else if (step === 'handover_shipped') {
+        storage.handOverOrder(targetOrder.id, voiceMeta);
+        completedSummaries.push('Handed Over to Delivery Partner');
+      } else if (step === 'handover_to_customer') {
+        storage.handOverToCustomer(targetOrder.id, voiceMeta);
+        completedSummaries.push('Handed Over to Customer');
+      } else if (step === 'complete_order') {
+        storage.completeOrder(targetOrder.id, 'cash', undefined, voiceMeta);
+        completedSummaries.push('Completed');
+      } else if (step === 'reject_order') {
+        storage.rejectOrder(targetOrder.id, 'Cancelled after security verification', voiceMeta);
+        completedSummaries.push('Cancelled');
+      }
+    }
+
+    if (steps.length > 1) {
+      const joined = completedSummaries.join(' → ');
       if (detected.dialect === 'te') {
-        aiReply = `${replyTag} ఆర్డర్ అంగీకరించబడింది! ప్యాకింగ్ మొదలైందని కస్టమర్‌కు వాయిస్ & టెక్స్ట్ నోటిఫికేషన్ పంపాను. ✅`;
-        ttsAudio = `Order ${targetOrder.orderNumber} accept chesam! Packing start ayindi ani customer ki notification pampam.`;
+        aiReply = `${replyTag}: ${joined}. అన్ని అప్‌డేట్ల నోటిఫికేషన్లు కస్టమర్‌కు వాయిస్ & టెక్స్ట్ రూపంలో పంపబడ్డాయి! ✅`;
+        ttsAudio = `Order ${targetOrder.orderNumber} updated: ${joined}. Customer notification sent.`;
       } else if (detected.dialect === 'tenglish') {
-        aiReply = `${replyTag} accept chesam! Packing start ayindi ani customer ki notification pampam. ✅`;
-        ttsAudio = aiReply;
+        aiReply = `${replyTag}: ${joined}. Customer ki anni live notifications pampam! ✅`;
+        ttsAudio = `Order ${targetOrder.orderNumber}: ${joined}. Customer ki notification pampam.`;
       } else if (detected.dialect === 'hi' || detected.dialect === 'hinglish') {
-        aiReply = `ऑर्डर ${replyTag} स्वीकार कर लिया गया है! ग्राहक को वॉइस और टेक्स्ट अपडेट भेज दिया गया है। ✅`;
-        ttsAudio = `Order ${targetOrder.orderNumber} accept kar liya hai! Packing shuru ho gayi hai.`;
+        aiReply = `ऑर्डर ${replyTag}: ${joined}। ग्राहक को सभी सूचनाएं वॉइस और टेक्स्ट में भेज दी गई हैं! ✅`;
+        ttsAudio = `Order ${targetOrder.orderNumber}: ${joined}. Customer ko notification bhej diya gaya hai.`;
       } else {
-        aiReply = `Order ${replyTag} accepted and packing started! Customer notified via voice & text. ✅`;
+        aiReply = `Order ${replyTag} updated (${joined}). Customer notified via voice & text! ✅`;
         ttsAudio = aiReply;
       }
-    } else if (analyzed.intent === 'assign_partner') {
-      const partners = storage.getDeliveryPartners();
-      const matchedPartner =
-        (analyzed.partnerNameHint &&
-          partners.find((p) =>
-            p.name.toLowerCase().includes(analyzed.partnerNameHint!.toLowerCase())
-          )) ||
-        partners.find((p) => p.status === 'available') ||
-        partners[0];
-      if (matchedPartner) {
-        storage.assignDeliveryPartner(targetOrder.id, matchedPartner.id);
-        aiReply = `Delivery partner ${matchedPartner.name} assigned to Order #${targetOrder.orderNumber}! Customer notified.`;
-      } else {
-        aiReply = `No delivery partner currently available for Order #${targetOrder.orderNumber}.`;
+    } else {
+      const onlyStep = steps[0];
+      if (onlyStep === 'handover_to_customer') {
+        aiReply =
+          detected.dialect === 'te'
+            ? `${replyTag} ఆర్డర్ కస్టమర్‌కు అందజేయబడింది! కస్టమర్‌కు వాయిస్ & టెక్స్ట్ నోటిఫికేషన్ పంపబడింది. ✅`
+            : detected.dialect === 'tenglish'
+              ? `${replyTag} customer ki ichesamu! Customer ki completion notification pampam. ✅`
+              : detected.dialect === 'hi' || detected.dialect === 'hinglish'
+                ? `ऑर्डर ${replyTag} ग्राहक को सौंप दिया गया है। ग्राहक को वॉइस और टेक्स्ट सूचना भेज दी गई है! ✅`
+                : `Order ${replyTag} handed over to customer! Completion notification sent via voice & text. ✅`;
+      } else if (onlyStep === 'waiting_for_partner') {
+        aiReply =
+          detected.dialect === 'te'
+            ? `${replyTag} ప్యాకింగ్ పూర్తయి డెలివరీ పార్టనర్ కోసం వేచి ఉంది. కస్టమర్‌కు నోటిఫికేషన్ పంపాను! 🛵`
+            : detected.dialect === 'tenglish'
+              ? `${replyTag} packed & waiting for delivery partner! Customer ki notification pampam.`
+              : detected.dialect === 'hi' || detected.dialect === 'hinglish'
+                ? `ऑर्डर ${replyTag} पैक होकर डिलीवरी पार्टनर का इंतजार कर रहा है। ग्राहक को सूचित कर दिया गया है!`
+                : `Order ${replyTag} marked Waiting for Delivery Partner! Customer notified via voice & text.`;
+      } else if (onlyStep === 'handover_shipped') {
+        aiReply =
+          detected.dialect === 'te'
+            ? `${replyTag} ఆర్డర్ డెలివరీ పార్టనర్‌కు ఇవ్వబడింది. కస్టమర్‌కు వాయిస్ మరియు టెక్స్ట్ నోటిఫికేషన్ పంపబడింది! 🛵`
+            : detected.dialect === 'tenglish'
+              ? `${replyTag} dispatch ayindi! Customer ki voice & text notification pampam. 🛵`
+              : detected.dialect === 'hi' || detected.dialect === 'hinglish'
+                ? `ऑर्डर ${replyTag} डिलीवरी पार्टनर को सौंप दिया गया है। ग्राहक को वॉइस और टेक्स्ट सूचना भेज दी गई है! 🛵`
+                : `Order ${replyTag} handed over for delivery! Customer notified via voice & text. 🛵`;
+      } else if (onlyStep === 'ready_for_handover') {
+        aiReply =
+          detected.dialect === 'te'
+            ? `${replyTag} ప్యాకింగ్ పూర్తయింది — హ్యాండోవర్ / డెలివరీ కోసం సిద్ధంగా ఉందని కస్టమర్‌కు వాయిస్ & టెక్స్ట్ అప్‌డేట్ పంపాను.`
+            : detected.dialect === 'tenglish'
+              ? `${replyTag} pack ayipoyindi! Ready for handover ani customer ki notification pampam.`
+              : detected.dialect === 'hi' || detected.dialect === 'hinglish'
+                ? `ऑर्डर ${replyTag} पैक होकर हैंडओवर के लिए तैयार है। ग्राहक को वॉइस और टेक्स्ट अलर्ट भेज दिया गया है।`
+                : `Order ${replyTag} marked ready for handover! Customer notified via voice & text.`;
+      } else if (onlyStep === 'start_preparing') {
+        const mins = analyzed.prepMinutes || 5;
+        aiReply =
+          detected.dialect === 'te'
+            ? `${replyTag} ప్యాకింగ్ (${mins} నిమిషాల టైమర్) మొదలైంది. కస్టమర్‌కు వాయిస్ మరియు టెక్స్ట్ ద్వారా తెలియజేశాను.`
+            : detected.dialect === 'tenglish'
+              ? `${replyTag} packing start ayindi (${mins} mins)! Customer ki live update pampam.`
+              : detected.dialect === 'hi' || detected.dialect === 'hinglish'
+                ? `ऑर्डर ${replyTag} की पैकिंग (${mins} मिनट) शुरू हो गई है। ग्राहक को वॉइस और टेक्स्ट से सूचित कर दिया गया है।`
+                : `Started packing order ${replyTag} (${mins} mins timer). Customer notified via voice & text.`;
+      } else if (onlyStep === 'accept_order') {
+        if (detected.dialect === 'te') {
+          aiReply = `${replyTag} ఆర్డర్ అంగీకరించబడింది! కస్టమర్‌కు వాయిస్ & టెక్స్ట్ నోటిఫికేషన్ పంపాను. ✅`;
+          ttsAudio = `Order ${targetOrder.orderNumber} accept chesam! Customer ki notification pampam.`;
+        } else if (detected.dialect === 'tenglish') {
+          aiReply = `${replyTag} accept chesam! Customer ki notification pampam. ✅`;
+          ttsAudio = aiReply;
+        } else if (detected.dialect === 'hi' || detected.dialect === 'hinglish') {
+          aiReply = `ऑर्डर ${replyTag} स्वीकार कर लिया गया है! ग्राहक को वॉइस और टेक्स्ट अपडेट भेज दिया गया है। ✅`;
+          ttsAudio = `Order ${targetOrder.orderNumber} accept kar liya hai! Customer ko update bhej diya hai.`;
+        } else {
+          aiReply = `Order ${replyTag} accepted! Customer notified via voice & text. ✅`;
+          ttsAudio = aiReply;
+        }
+      } else if (onlyStep === 'assign_partner') {
+        aiReply = completedSummaries[0]?.includes('No Partner Free')
+          ? `No delivery partner currently available for Order #${targetOrder.orderNumber}.`
+          : `Delivery partner assigned to Order #${targetOrder.orderNumber}! Customer notified.`;
+      } else if (onlyStep === 'complete_order') {
+        aiReply = `Order ${replyTag} completed and archived! Sales ledger & customer receipt updated.`;
+      } else if (onlyStep === 'reject_order') {
+        aiReply =
+          detected.dialect === 'te' || detected.dialect === 'tenglish'
+            ? `ఆర్డర్ ${replyTag} రద్దు చేయబడింది. కస్టమర్‌కు తెలియజేశాను.`
+            : detected.dialect === 'hi' || detected.dialect === 'hinglish'
+              ? `ऑर्डर ${replyTag} रद्द कर दिया गया है।`
+              : `Order ${replyTag} cancelled. Customer notified.`;
       }
-    } else if (analyzed.intent === 'complete_order') {
-      storage.completeOrder(targetOrder.id, 'cash', undefined, voiceMeta);
-      aiReply = `Order ${replyTag} completed and archived! Sales ledger & customer receipt updated.`;
-    } else if (analyzed.intent === 'reject_order') {
-      storage.rejectOrder(targetOrder.id, 'Cancelled after security verification', voiceMeta);
-      aiReply =
-        detected.dialect === 'te' || detected.dialect === 'tenglish'
-          ? `ఆర్డర్ ${replyTag} రద్దు చేయబడింది. కస్టమర్‌కు తెలియజేశాను.`
-          : detected.dialect === 'hi' || detected.dialect === 'hinglish'
-            ? `ऑर्डर ${replyTag} रद्द कर दिया गया है।`
-            : `Order ${replyTag} cancelled. Customer notified.`;
     }
 
     setLastVerification({
       result: analyzed.verification,
       targetOrderNumber: targetOrder.orderNumber,
-      actionTaken: analyzed.intent.replace(/_/g, ' ').toUpperCase(),
+      actionTaken: steps.map((s) => s.replace(/_/g, ' ').toUpperCase()).join(' → '),
     });
     setAssistantStatus(aiReply.substring(0, 95));
     setConversationFeed((prev) => [
@@ -1177,16 +1276,18 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
     storage.simulateIncomingCustomerOrder(shop.id);
   };
 
-  const handleManualAction = (action: 'accept' | 'packing' | 'packed' | 'sent') => {
+  const handleManualAction = (action: 'accept' | 'packing' | 'packed' | 'sent' | 'customer') => {
     if (!activeVoiceOrder) return;
     if (action === 'accept') {
       handleProcessShopkeeperVoice(`Accept order ${activeVoiceOrder.orderNumber}`, 'shopkeeper');
     } else if (action === 'packing') {
-      handleProcessShopkeeperVoice(`Start preparing order ${activeVoiceOrder.orderNumber}`, 'shopkeeper');
+      handleProcessShopkeeperVoice(`5 minutes for packing order ${activeVoiceOrder.orderNumber}`, 'shopkeeper');
     } else if (action === 'packed') {
-      handleProcessShopkeeperVoice(`Order ${activeVoiceOrder.orderNumber} ready for handover`, 'shopkeeper');
+      handleProcessShopkeeperVoice(`Order ${activeVoiceOrder.orderNumber} waiting for delivery partner`, 'shopkeeper');
     } else if (action === 'sent') {
       handleProcessShopkeeperVoice(`Handover order ${activeVoiceOrder.orderNumber}`, 'shopkeeper');
+    } else if (action === 'customer') {
+      handleProcessShopkeeperVoice(`Order ${activeVoiceOrder.orderNumber} handed over to customer`, 'shopkeeper');
     }
   };
 
@@ -1805,24 +1906,24 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
                 </div>
               )}
 
-              {activeVoiceOrder.status === 'ready' && (
+              {(activeVoiceOrder.status === 'ready' || activeVoiceOrder.status === 'waiting_for_partner') && (
                 <div>
                   <div className="font-extrabold text-slate-900 mb-1 flex items-center gap-1.5">
                     <span className="text-emerald-700 text-sm">🗣️</span>
                     <span>
                       {voiceLang === 'te-IN'
-                        ? 'డెలివరీ బాయ్ తీసుకెళ్లాక ఇలా చెప్పండి:'
+                        ? 'డెలివరీ బాయ్ లేదా కస్టమర్‌కు ఇచ్చాక ఇలా చెప్పండి:'
                         : voiceLang === 'hi-IN'
-                          ? 'डिलीवरी पार्टनर को देने के बाद बोलें:'
-                          : 'When handed to delivery partner, say:'}
+                          ? 'डिलीवरी पार्टनर या ग्राहक को देने के बाद बोलें:'
+                          : 'When handed over to delivery partner or customer, say:'}
                     </span>
                   </div>
                   <p className="text-emerald-950 font-bold text-sm bg-emerald-50/70 p-2 rounded-lg border border-emerald-200">
                     "{voiceLang === 'te-IN'
-                      ? 'డెలివరీ బాయ్ వచ్చాడు, ఆర్డర్ పంపించేశాను (or: Delivery partner arrived, shipped)'
+                      ? 'కస్టమర్ కి ఇచ్చేశాను / డెలివరీ బాయ్ వచ్చాడు, ఆర్డర్ పంపించేశాను'
                       : voiceLang === 'hi-IN'
-                        ? 'डिलीवरी पार्टनर आ गया, सामान भेज दिया है (or: Delivery partner arrived, shipped)'
-                        : 'Delivery partner has arrived and I have sent the order, shipped'}"
+                        ? 'ग्राहक को दे दिया / डिलीवरी पार्टनर आ गया, सामान भेज दिया है'
+                        : 'Handed over to customer / Handed over to delivery partner'}"
                   </p>
                 </div>
               )}
@@ -1854,7 +1955,7 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
                   className="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs flex items-center gap-1 transition shadow-sm"
                 >
                   <Clock className="w-3.5 h-3.5" />
-                  <span>{voiceLang === 'te-IN' ? 'ప్యాకింగ్ ప్రారంభించు (Start Packing)' : 'Start Packing (5 mins)'}</span>
+                  <span>{voiceLang === 'te-IN' ? '5 నిమిషాలు ప్యాకింగ్ (5 mins Packing)' : '5 Minutes for Packing'}</span>
                 </button>
               )}
               {activeVoiceOrder.status === 'preparing' && (
@@ -1863,17 +1964,26 @@ export const Shopkeeper24x7VoiceAssistant: React.FC<Shopkeeper24x7VoiceAssistant
                   className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center gap-1 transition shadow-sm"
                 >
                   <Package className="w-3.5 h-3.5" />
-                  <span>{voiceLang === 'te-IN' ? 'ప్యాక్ అయింది (Mark Packed)' : 'Mark Packed (Waiting for Partner)'}</span>
+                  <span>{voiceLang === 'te-IN' ? 'డెలివరీ పార్టనర్ కోసం సిద్ధం (Waiting)' : 'Waiting for Delivery Partner'}</span>
                 </button>
               )}
-              {activeVoiceOrder.status === 'ready' && (
-                <button
-                  onClick={() => handleManualAction('sent')}
-                  className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1 transition shadow-sm"
-                >
-                  <Truck className="w-3.5 h-3.5" />
-                  <span>{voiceLang === 'te-IN' ? 'డెలివరీకి పంపించాను (Sent to Partner)' : 'Handed to Delivery Partner (Out for Delivery)'}</span>
-                </button>
+              {(activeVoiceOrder.status === 'ready' || activeVoiceOrder.status === 'waiting_for_partner') && (
+                <>
+                  <button
+                    onClick={() => handleManualAction('sent')}
+                    className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1 transition shadow-sm"
+                  >
+                    <Truck className="w-3.5 h-3.5" />
+                    <span>{voiceLang === 'te-IN' ? 'డెలివరీకి పంపించాను (Partner)' : 'Handed to Delivery Partner'}</span>
+                  </button>
+                  <button
+                    onClick={() => handleManualAction('customer')}
+                    className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs flex items-center gap-1 transition shadow-sm"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>{voiceLang === 'te-IN' ? 'కస్టమర్ కి ఇచ్చేశాను' : 'Handed Over to Customer'}</span>
+                  </button>
+                </>
               )}
             </div>
           </div>

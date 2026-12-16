@@ -819,6 +819,48 @@ export class PDFService {
     doc.text('Grand Total:', 140, y);
     doc.text(`Rs. ${order.total}`, 170, y);
 
+    const paidNow = order.paidAmount !== undefined ? order.paidAmount : order.total;
+    const remKhata = order.remainingKhataBalance || 0;
+
+    y += 7;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
+    doc.setTextColor(15, 23, 42);
+    doc.text('Amount Paid:', 140, y);
+    doc.text(`Rs. ${paidNow}`, 170, y);
+
+    if (remKhata > 0) {
+      y += 6;
+      doc.setTextColor(147, 51, 234);
+      doc.text('Remaining -> Khata:', 132, y);
+      doc.text(`Rs. ${remKhata}`, 170, y);
+    }
+
+    if (order.khataQrDataUrl) {
+      y += 12;
+      doc.setFillColor(250, 245, 255);
+      doc.setDrawColor(216, 180, 254);
+      doc.roundedRect(14, y, 182, 42, 3, 3, 'FD');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9.5);
+      doc.setTextColor(107, 33, 168);
+      doc.text('UNIQUE CUSTOMER KHATA BALANCE QR CODE', 20, y + 10);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.5);
+      doc.setTextColor(71, 85, 105);
+      doc.text(`Remaining Balance Added to Khata: Rs. ${remKhata}`, 20, y + 17);
+      if (order.khataQrReference) {
+        doc.text(`Khata QR Reference: ${order.khataQrReference}`, 20, y + 23);
+      }
+      doc.text('Scan this unique QR anytime to view & settle remaining Khata due.', 20, y + 29);
+      try {
+        doc.addImage(order.khataQrDataUrl, 'PNG', 160, y + 4, 32, 32);
+      } catch (err) {
+        console.warn('Could not render Khata QR in PDF', err);
+      }
+      y += 44;
+    }
+
     // Delivery Partner notes if applicable
     if (order.deliveryPartner) {
       y += 14;
@@ -872,42 +914,73 @@ export class PDFService {
     doc.text('IMPULX AI — Official Daily Sales Audit Report', 14, 29);
 
     // Summary Card
+    const spotCollected = transactions.reduce((s, t) => s + (t.paidAmount ?? t.amount), 0);
+    const totalAddedKhata = transactions.reduce((s, t) => s + (t.khataDueAmount || 0), 0);
+    const latestOrderQr = transactions.find((t) => Boolean(t.orderQrDataUrl))?.orderQrDataUrl;
+
     doc.setFillColor(248, 250, 252);
     doc.setDrawColor(226, 232, 240);
-    doc.roundedRect(14, 42, 182, 28, 3, 3, 'FD');
+    doc.roundedRect(14, 42, 182, 34, 3, 3, 'FD');
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(11);
     doc.setTextColor(15, 23, 42);
-    doc.text(`Daily Sales Performance — ${dateStr}`, 20, 52);
-    doc.setFontSize(14);
+    doc.text(`Daily Sales Performance — ${dateStr}`, 20, 51);
+    doc.setFontSize(13);
     doc.setTextColor(brandGreen[0], brandGreen[1], brandGreen[2]);
-    doc.text(`Total Sales Revenue: Rs. ${totalSales.toLocaleString('en-IN')}`, 20, 62);
-    doc.setFontSize(9);
+    doc.text(`Total Sales: Rs. ${totalSales.toLocaleString('en-IN')}`, 20, 59);
+    doc.setFontSize(8.5);
     doc.setFont('helvetica', 'normal');
+    doc.setTextColor(51, 65, 85);
+    doc.text(
+      `Paid on Spot: Rs. ${spotCollected.toLocaleString('en-IN')} | Balance to Khata: Rs. ${totalAddedKhata.toLocaleString('en-IN')}`,
+      20,
+      66
+    );
     doc.setTextColor(100, 116, 139);
-    doc.text(`Transactions Count: ${transactions.length} | Generated: ${new Date().toLocaleTimeString()}`, 110, 52);
+    doc.text(`Transactions: ${transactions.length} | Generated: ${new Date().toLocaleTimeString()}`, 20, 72);
+
+    if (latestOrderQr) {
+      try {
+        doc.addImage(latestOrderQr, 'PNG', 164, 45, 28, 28);
+      } catch {}
+    }
 
     // Table Header
-    let y = 78;
+    let y = 84;
     doc.setFillColor(241, 245, 249);
     doc.rect(14, y, 182, 8, 'F');
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8.5);
+    doc.setFontSize(8);
     doc.setTextColor(15, 23, 42);
-    doc.text('Time / Date', 18, y + 5.5);
-    doc.text('Type', 55, y + 5.5);
-    doc.text('Customer / Particulars', 85, y + 5.5);
-    doc.text('Amount (Rs.)', 165, y + 5.5);
+    doc.text('Date / Bill #', 18, y + 5.5);
+    doc.text('Type', 50, y + 5.5);
+    doc.text('Customer / Particulars', 74, y + 5.5);
+    doc.text('Paid / Total', 152, y + 5.5);
+    doc.text('Khata Due', 178, y + 5.5);
 
     y += 12;
     doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
     transactions.slice(0, 22).forEach((t) => {
       doc.setTextColor(30, 41, 59);
-      doc.text(t.date || 'Today', 18, y);
-      doc.text(t.type.toUpperCase(), 55, y);
-      doc.text((t.customerName ? `${t.customerName}: ` : '') + (t.itemsSummary || 'Counter Sale').substring(0, 40), 85, y);
+      doc.text(t.invoiceNumber || t.date || 'Today', 18, y);
+      doc.text(t.type.toUpperCase(), 50, y);
+      doc.text((t.customerName ? `${t.customerName}: ` : '') + (t.itemsSummary || 'Counter Sale').substring(0, 36), 74, y);
       doc.setFont('helvetica', 'bold');
-      doc.text(`Rs. ${t.amount}`, 165, y);
+      const paidVal = t.paidAmount !== undefined ? t.paidAmount : t.amount;
+      const totVal = t.totalBill !== undefined ? t.totalBill : t.amount;
+      doc.text(
+        t.totalBill !== undefined ? `Rs.${paidVal}/${totVal}` : `Rs. ${paidVal}`,
+        152,
+        y
+      );
+      if (t.khataDueAmount && t.khataDueAmount > 0) {
+        doc.setTextColor(147, 51, 234);
+        doc.text(`Rs. ${t.khataDueAmount}`, 178, y);
+      } else {
+        doc.setTextColor(100, 116, 139);
+        doc.text('Rs. 0', 178, y);
+      }
       doc.setFont('helvetica', 'normal');
       doc.setDrawColor(241, 245, 249);
       doc.line(14, y + 2.5, 196, y + 2.5);

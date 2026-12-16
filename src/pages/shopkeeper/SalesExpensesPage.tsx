@@ -9,8 +9,11 @@ import {
   CreditCard,
   Receipt,
   FileSpreadsheet,
+  QrCode,
+  Download,
 } from 'lucide-react';
 import { storage } from '../../services/storageService';
+import { pdfService } from '../../services/pdfService';
 import { Expense, ExpenseCategory, Transaction } from '../../types';
 
 export const SalesExpensesPage: React.FC = () => {
@@ -20,6 +23,7 @@ export const SalesExpensesPage: React.FC = () => {
   const [transactions, setTransactions] = useState<Transaction[]>(storage.getTransactions(shop.id));
   const [expenses, setExpenses] = useState<Expense[]>(storage.getExpenses(shop.id));
   const [showAddExpenseModal, setShowAddExpenseModal] = useState(false);
+  const [selectedSaleQRModal, setSelectedSaleQRModal] = useState<Transaction | null>(null);
 
   // New Expense form
   const [expenseCategory, setExpenseCategory] = useState<ExpenseCategory>('Electricity & Utilities');
@@ -146,59 +150,103 @@ export const SalesExpensesPage: React.FC = () => {
 
           {/* Transactions List */}
           <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
-            <h3 className="font-bold text-slate-900 text-sm">Recorded Sales & Counter Activity</h3>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <h3 className="font-bold text-slate-900 text-sm">Recorded Sales & Counter Activity</h3>
+              <button
+                type="button"
+                onClick={() => pdfService.generateDailySalesReport(shop, transactions, todaySales)}
+                className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white shadow-sm transition self-start sm:self-auto"
+              >
+                <Download className="w-3.5 h-3.5 text-emerald-400" />
+                <span>Download Daily Sales PDF (with QR)</span>
+              </button>
+            </div>
 
             <div className="overflow-x-auto">
-              <table className="min-w-[500px] w-full text-left text-xs text-slate-600">
+              <table className="min-w-[560px] w-full text-left text-xs text-slate-600">
                 <thead className="bg-slate-50 border-b border-slate-200 uppercase text-[10px] text-slate-400 font-bold tracking-wider">
                   <tr>
                     <th className="py-3 px-3">Date & Time</th>
                     <th className="py-3 px-3">Method</th>
                     <th className="py-3 px-3">Items / Particulars</th>
                     <th className="py-3 px-3">Customer</th>
-                    <th className="py-3 px-3 text-right">Amount</th>
+                    <th className="py-3 px-3 text-right">Paid / Total</th>
+                    <th className="py-3 px-3 text-right">QR / Bill</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {transactions.map((tx) => (
-                    <tr key={tx.id} className="hover:bg-slate-50 transition">
-                      <td className="py-3 px-3 whitespace-nowrap text-slate-500">{tx.date}</td>
-                      <td className="py-3 px-3">
-                        <span
-                          className={`text-[10px] font-bold px-2 py-0.5 rounded uppercase ${
-                            tx.type === 'upi'
-                              ? 'bg-blue-100 text-blue-800'
-                              : tx.type === 'cash'
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : 'bg-purple-100 text-purple-800'
-                          }`}
-                        >
-                          {tx.type.replace('_', ' ')}
-                        </span>
-                      </td>
-                      <td className="py-3 px-3 font-medium text-slate-800">
-                        <span>{tx.itemsSummary}</span>
-                        {(tx.invoiceNumber || tx.source === 'live_voice_billing') && (
-                          <div className="flex items-center gap-1.5 mt-1 flex-wrap">
-                            {tx.invoiceNumber && (
-                              <span className="text-[10px] font-bold bg-slate-100 text-slate-700 px-1.5 py-0.5 rounded border border-slate-200">
-                                {tx.invoiceNumber}
-                              </span>
-                            )}
-                            {tx.source === 'live_voice_billing' && (
-                              <span className="text-[10px] font-bold bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded">
-                                IMPULX Live Voice Billing
-                              </span>
-                            )}
-                          </div>
-                        )}
-                      </td>
-                      <td className="py-3 px-3 text-slate-600">{tx.customerName || 'Walk-in'}</td>
-                      <td className="py-3 px-3 text-right font-black text-slate-900 text-sm">
-                        ₹{tx.amount}
-                      </td>
-                    </tr>
-                  ))}
+                  {transactions.map((tx) => {
+                    const paidVal = tx.paidAmount ?? tx.amount;
+                    const totalVal = tx.totalBill ?? tx.amount;
+                    const khataDue = tx.khataDueAmount ?? 0;
+                    const hasQR = Boolean(tx.orderQrDataUrl || tx.khataQrDataUrl || tx.orderId);
+
+                    return (
+                      <tr key={tx.id} className="hover:bg-slate-50 transition">
+                        <td className="py-3 px-3 whitespace-nowrap text-slate-500">{tx.date}</td>
+                        <td className="py-3 px-3">
+                          <span
+                            className={`text-[10px] font-bold px-2 py-0.5 rounded uppercase ${
+                              tx.type === 'upi'
+                                ? 'bg-blue-100 text-blue-800'
+                                : tx.type === 'cash'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : 'bg-purple-100 text-purple-800'
+                            }`}
+                          >
+                            {tx.type.replace('_', ' ')}
+                          </span>
+                        </td>
+                        <td className="py-3 px-3 font-medium text-slate-800">
+                          <span>{tx.itemsSummary}</span>
+                          {(tx.invoiceNumber || tx.source === 'live_voice_billing' || khataDue > 0) && (
+                            <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+                              {tx.invoiceNumber && (
+                                <span className="text-[10px] font-bold bg-slate-100 text-slate-700 px-1.5 py-0.5 rounded border border-slate-200">
+                                  {tx.invoiceNumber}
+                                </span>
+                              )}
+                              {tx.source === 'live_voice_billing' && (
+                                <span className="text-[10px] font-bold bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded">
+                                  IMPULX Live Voice Billing
+                                </span>
+                              )}
+                              {khataDue > 0 && (
+                                <span className="text-[10px] font-bold bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded border border-amber-200">
+                                  Khata Due: ₹{khataDue}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3 px-3 text-slate-600">{tx.customerName || 'Walk-in'}</td>
+                        <td className="py-3 px-3 text-right">
+                          <span className="font-black text-slate-900 text-sm block">
+                            ₹{paidVal}
+                          </span>
+                          {totalVal !== paidVal && (
+                            <span className="text-[10px] text-slate-400 font-semibold">
+                              of ₹{totalVal}
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-3 text-right">
+                          {hasQR ? (
+                            <button
+                              type="button"
+                              onClick={() => setSelectedSaleQRModal(tx)}
+                              className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 transition"
+                            >
+                              <QrCode className="w-3.5 h-3.5" />
+                              <span>Scan QR / PDF</span>
+                            </button>
+                          ) : (
+                            <span className="text-[11px] text-slate-300">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -325,6 +373,122 @@ export const SalesExpensesPage: React.FC = () => {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Sale QR & Invoice Inspection Modal */}
+      {selectedSaleQRModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-lg p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="font-bold text-slate-900 flex items-center gap-2 text-base">
+                  <QrCode className="w-5 h-5 text-emerald-600" />
+                  <span>Sale &amp; Khata QR Verification</span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {selectedSaleQRModal.invoiceNumber || selectedSaleQRModal.id} • {selectedSaleQRModal.customerName || 'Walk-in'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedSaleQRModal(null)}
+                className="text-slate-400 hover:text-slate-700 p-1 rounded-lg hover:bg-slate-100"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2.5 bg-slate-50 rounded-xl p-3 border border-slate-200 text-center">
+              <div>
+                <span className="text-[10px] font-bold uppercase text-slate-400 block">Total Bill</span>
+                <span className="text-base font-black text-slate-900">
+                  ₹{selectedSaleQRModal.totalBill ?? selectedSaleQRModal.amount}
+                </span>
+              </div>
+              <div>
+                <span className="text-[10px] font-bold uppercase text-emerald-600 block">Paid on Spot</span>
+                <span className="text-base font-black text-emerald-700">
+                  ₹{selectedSaleQRModal.paidAmount ?? selectedSaleQRModal.amount}
+                </span>
+              </div>
+              <div>
+                <span className="text-[10px] font-bold uppercase text-amber-600 block">Khata Due</span>
+                <span className="text-base font-black text-amber-700">
+                  ₹{selectedSaleQRModal.khataDueAmount ?? 0}
+                </span>
+              </div>
+            </div>
+
+            <p className="text-xs text-slate-600 bg-slate-50 rounded-lg px-3 py-2 border border-slate-100">
+              {selectedSaleQRModal.itemsSummary}
+            </p>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {selectedSaleQRModal.orderQrDataUrl && (
+                <div className="p-3 rounded-xl border border-emerald-200 bg-emerald-50/40 flex flex-col items-center text-center">
+                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-800 mb-2">
+                    Verified Order Bill QR
+                  </span>
+                  <img
+                    src={selectedSaleQRModal.orderQrDataUrl}
+                    alt="Verified Order Bill QR"
+                    className="w-36 h-36 rounded-lg border border-white shadow-sm bg-white p-1"
+                  />
+                  <span className="text-[10px] text-slate-500 mt-1.5">
+                    Scan anytime for paid amount &amp; items
+                  </span>
+                </div>
+              )}
+
+              {selectedSaleQRModal.khataQrDataUrl && (selectedSaleQRModal.khataDueAmount ?? 0) > 0 && (
+                <div className="p-3 rounded-xl border border-amber-200 bg-amber-50/50 flex flex-col items-center text-center">
+                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-amber-800 mb-2">
+                    Unique Khata Balance QR
+                  </span>
+                  <img
+                    src={selectedSaleQRModal.khataQrDataUrl}
+                    alt="Unique Khata Balance QR"
+                    className="w-36 h-36 rounded-lg border border-white shadow-sm bg-white p-1"
+                  />
+                  <span className="text-[10px] text-amber-700 font-semibold mt-1.5">
+                    Due ₹{selectedSaleQRModal.khataDueAmount} • Linked to Khata
+                  </span>
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-100">
+              {selectedSaleQRModal.orderId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const linkedOrder = selectedSaleQRModal.orderId
+                      ? storage.getOrderById(selectedSaleQRModal.orderId)
+                      : undefined;
+                    if (linkedOrder) {
+                      pdfService.generateOrderInvoicePDF(
+                        linkedOrder,
+                        shop,
+                        selectedSaleQRModal.orderQrDataUrl || linkedOrder.qrCodeDataUrl
+                      );
+                    }
+                  }}
+                  className="flex-1 bg-slate-900 hover:bg-slate-800 text-white font-bold py-2.5 px-4 rounded-xl text-xs flex items-center justify-center gap-1.5 transition"
+                >
+                  <Download className="w-4 h-4 text-emerald-400" />
+                  <span>Download Bill PDF (with QR)</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setSelectedSaleQRModal(null)}
+                className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl text-xs transition"
+              >
+                Close
+              </button>
+            </div>
           </div>
         </div>
       )}
