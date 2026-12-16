@@ -23,12 +23,14 @@ export interface UnifiedProcessResult {
     | 'ask_shop'
     | 'items_updated'
     | 'awaiting_confirmation'
+    | 'partial_spot_payment'
     | 'confirmed'
     | 'cancelled'
     | 'qa_response'
     | 'track_order'
     | 'khata_pdf'
     | 'clarification_needed';
+  spokenPaidAmount?: number;
   orderToTrackId?: string;
 }
 
@@ -98,6 +100,7 @@ class UnifiedVoiceEngine {
     mode: UnifiedOrderingMode,
     customerAddress: string = 'Flat 302, Sai Residency, Lingampally'
   ): UnifiedDraftBill {
+    const defaultCustomer = storage.getCustomers()[0];
     return {
       draftId: `draft-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       shopId: shop.id,
@@ -111,8 +114,9 @@ class UnifiedVoiceEngine {
       deliveryFee: 0,
       total: 0,
       orderType: mode === 'mode_a' ? 'pickup' : shop.isDeliveryAvailable ? 'delivery' : 'pickup',
-      customerName: 'Akhil Kumar',
-      customerPhone: '+91 98765 43210',
+      customerId: defaultCustomer?.id || 'cust-1',
+      customerName: defaultCustomer?.name || 'Akhil Kumar',
+      customerPhone: defaultCustomer?.phone || '+91 98765 43210',
       deliveryAddress: customerAddress,
       deliveryInstructions: '',
       paymentMethod: mode === 'mode_a' ? 'cash' : 'cash',
@@ -303,6 +307,24 @@ class UnifiedVoiceEngine {
     const raw = text.trim();
     const lower = raw.toLowerCase();
 
+    // 0. Identify particular customer mentioned in live conversation (e.g. "for Ramesh", "Ramesh khata", "Lakshmi")
+    const allCustomers = storage.getCustomers();
+    let matchedCustomerNameOnly: string | null = null;
+    for (const c of allCustomers) {
+      const firstName = c.name.toLowerCase().split(/\s+/)[0];
+      const fullLower = c.name.toLowerCase();
+      if (
+        lower.includes(fullLower) ||
+        (firstName.length >= 4 && new RegExp(`\\b${firstName}\\b`, 'i').test(lower))
+      ) {
+        draft.customerId = c.id;
+        draft.customerName = c.name;
+        draft.customerPhone = c.phone;
+        matchedCustomerNameOnly = c.name;
+        break;
+      }
+    }
+
     const hasTe =
       /[\u0C00-\u0C7F]/.test(raw) ||
       ['kavali', 'paalu', 'biyyam', 'sabbulu', 'oka', 'rendu', 'mudu', 'teeseyi', 'pettu'].some((w) =>
@@ -448,6 +470,44 @@ class UnifiedVoiceEngine {
       };
     }
 
+    // 4b. Partial Spot Payment + Remaining to Particular Customer's Khata
+    const isPartialOrKhataSpeech =
+      draft.items.length > 0 &&
+      (lower.includes('remaining') ||
+        lower.includes('rest to khata') ||
+        lower.includes('rest in khata') ||
+        lower.includes('put in khata') ||
+        lower.includes('add to khata') ||
+        lower.includes('khata lo') ||
+        lower.includes('udhaar') ||
+        lower.includes('baaki') ||
+        /\bpaid\s*(?:rs\.?|₹)?\s*\d+/i.test(lower) ||
+        /\bpaying\s*(?:rs\.?|₹)?\s*\d+/i.test(lower));
+
+    if (isPartialOrKhataSpeech) {
+      const paidMatch =
+        lower.match(/(?:paid|paying|pay|given|cash|upi|rs\.?|₹)\s*(\d+)/i) ||
+        lower.match(/(\d+)\s*(?:rupees|rs|paid|cash|upi)/i);
+      const rawPaid = paidMatch
+        ? Math.min(draft.total, Math.max(0, parseInt(paidMatch[1], 10)))
+        : lower.includes('full khata') || lower.includes('all in khata')
+          ? 0
+          : Math.max(0, Math.floor(draft.total / 2));
+      const remKhata = Math.max(0, draft.total - rawPaid);
+      draft.status = 'awaiting_customer_confirmation';
+      const next = recalcDraft(draft, shops);
+      return {
+        draft: next,
+        actionHint: 'partial_spot_payment',
+        spokenPaidAmount: rawPaid,
+        langCode,
+        replyEn: `Prepared payment split for ${next.customerName}: Paying ₹${rawPaid} on the spot & moving remaining ₹${remKhata} to ${next.customerName}'s Khata with a unique Khata QR.`,
+        replyTe: `${next.customerName} బిల్లు: ఇప్పుడు ₹${rawPaid} చెల్లింపు, మిగిలిన ₹${remKhata} వారి ఖాతాలో ప్రత్యేక QR కోడ్‌తో నమోదు సిద్ధంగా ఉంది.`,
+        replyHi: `${next.customerName} बिल विभाजन: अभी ₹${rawPaid} भुगतान और शेष ₹${remKhata} उनके खाता बही में यूनिक QR कोड के साथ तैयार है।`,
+        ttsText: `Paying ${rawPaid} rupees now. Remaining ${remKhata} rupees will go to ${next.customerName} Khata with unique QR code.`,
+      };
+    }
+
     // 5. Explicit Confirmation Intent ("yes, that's fine. prepare my order" / "confirm order")
     const isConfirmSpeech =
       lower.includes('confirm order') ||
@@ -487,43 +547,74 @@ class UnifiedVoiceEngine {
       };
     }
 
-    // 6. Item Removal ("remove oil", "delete rice", "hata do", "teeseyi")
+    // 6. Item Removal / Subtraction ("remove oil", "remove 1 soap", "drop sugar", "hata do", "teeseyi")
     const isRemoval =
       lower.includes('remove ') ||
       lower.includes('delete ') ||
       lower.includes('without ') ||
+      lower.includes('drop ') ||
+      lower.includes('minus ') ||
+      lower.includes('reduce ') ||
+      lower.includes('no need ') ||
+      (lower.includes('cancel ') && !lower.includes('cancel order') && !lower.includes('cancel bill')) ||
       lower.includes('teeseyi') ||
       lower.includes('hata do') ||
       lower.includes('తీసేయి') ||
       lower.includes('हटा दो');
 
+    let removedSummary = '';
     if (isRemoval) {
-      const reqs = aiService.parseCustomerRequest(raw);
-      const beforeCount = draft.items.length;
-      draft.items = draft.items.filter((existing) => {
+      const removalClause = lower.split(/\band\s+(?:add|give|put|i need|need)\b/i)[0] || raw;
+      const reqs = aiService.parseCustomerRequest(removalClause);
+      const nextItems: UnifiedDraftItem[] = [];
+      const removedNames: string[] = [];
+
+      for (const existing of draft.items) {
         const exLower = existing.productName.toLowerCase();
-        const matchesParsed = reqs.some(
+        const matchedReq = reqs.find(
           (r) =>
             exLower.includes(r.canonicalName.toLowerCase()) ||
-            lower.includes(r.canonicalName.toLowerCase())
+            removalClause.toLowerCase().includes(r.canonicalName.toLowerCase())
         );
         const tokenMatch = exLower
           .split(/[\s()-]+/)
-          .some((tok) => tok.length >= 4 && lower.includes(tok));
-        return !(matchesParsed || tokenMatch);
-      });
+          .some((tok) => tok.length >= 4 && removalClause.toLowerCase().includes(tok));
 
-      if (draft.items.length < beforeCount) {
-        const next = recalcDraft(draft, shops);
-        return {
-          draft: next,
-          actionHint: 'items_updated',
-          langCode,
-          replyEn: `Removed item(s) from your list. Updated total at ${activeShop.name}: ₹${next.total}.`,
-          replyTe: `మీరు చెప్పిన సరుకు జాబితా నుండి తొలగించబడింది. కొత్త మొత్తం: ₹${next.total}.`,
-          replyHi: `सामान लिस्ट से हटा दिया गया है। नया कुल: ₹${next.total}।`,
-          ttsText: `Updated your order. New total is ${next.total} rupees.`,
-        };
+        if (matchedReq || tokenMatch) {
+          const hasExplicitMinusQty = /\b\d+\b/.test(removalClause);
+          if (hasExplicitMinusQty && matchedReq && matchedReq.quantity > 0 && matchedReq.quantity < existing.quantity) {
+            const updatedQty = existing.quantity - matchedReq.quantity;
+            nextItems.push({
+              ...existing,
+              quantity: updatedQty,
+              totalPrice: existing.unitPrice * updatedQty,
+            });
+            removedNames.push(`-${matchedReq.quantity} ${existing.productName}`);
+          } else {
+            removedNames.push(existing.productName);
+          }
+        } else {
+          nextItems.push(existing);
+        }
+      }
+
+      if (removedNames.length > 0) {
+        draft.items = nextItems;
+        removedSummary = `Removed ${removedNames.join(', ')}.`;
+        // If user did NOT also say "and add ...", return updated draft immediately
+        const alsoAdding = /\b(?:and|plus)\s+(?:add|give|need|want|put)\b/i.test(lower);
+        if (!alsoAdding) {
+          const next = recalcDraft(draft, shops);
+          return {
+            draft: next,
+            actionHint: 'items_updated',
+            langCode,
+            replyEn: `${removedSummary} Updated total at ${activeShop.name}: ₹${next.total}.`,
+            replyTe: `తొలగించబడింది: ${removedNames.join(', ')}. కొత్త మొత్తం: ₹${next.total}.`,
+            replyHi: `हटाया गया: ${removedNames.join(', ')}। नया कुल: ₹${next.total}।`,
+            ttsText: `Updated your order. New total is ${next.total} rupees.`,
+          };
+        }
       }
     }
 
@@ -582,7 +673,11 @@ class UnifiedVoiceEngine {
     }
 
     // 9. Extract products & quantities (strictly from activeShop's real catalog!)
-    const parsedRequests = aiService.parseCustomerRequest(raw);
+    const addClause =
+      isRemoval && /\b(?:and|plus)\s+(?:add|give|need|want|put)\b/i.test(lower)
+        ? raw.replace(/^.*?\b(?:and|plus)\s+(?=(?:add|give|need|want|put)\b)/i, '')
+        : raw;
+    const parsedRequests = aiService.parseCustomerRequest(addClause);
 
     // Handle "Actually make it 3 kg" when user didn't repeat the product name -> update the LAST added item!
     if (isCorrection && parsedRequests.length === 0 && draft.items.length > 0) {
@@ -766,6 +861,7 @@ class UnifiedVoiceEngine {
       }
 
       const fullEn =
+        (removedSummary ? `${removedSummary} ` : '') +
         parts.join(' ') +
         (next.items.length > 0 ? ' Review the draft summary below and tap Confirm Order when ready.' : '');
 
@@ -791,7 +887,20 @@ class UnifiedVoiceEngine {
       };
     }
 
-    // 10. Shop selection confirmation without products yet
+    // 10. Shop selection OR Customer attribution confirmation without products yet
+    if (matchedCustomerNameOnly && !shopJustChanged) {
+      const next = recalcDraft(draft, shops);
+      return {
+        draft: next,
+        actionHint: 'items_updated',
+        langCode,
+        replyEn: `Assigned customer account to ${matchedCustomerNameOnly}. Any unpaid Khata balance will go directly to ${matchedCustomerNameOnly}'s Khata with a unique QR code.`,
+        replyTe: `కస్టమర్ ${matchedCustomerNameOnly} ఎంచుకోబడ్డారు. మిగిలిన బాకీ వారి ఖాతాలోకి ప్రత్యేక QR కోడ్‌తో వెళుతుంది.`,
+        replyHi: `ग्राहक ${matchedCustomerNameOnly} चुन लिया गया है। शेष राशि उनके खाते में यूनिक QR कोड के साथ दर्ज होगी।`,
+        ttsText: `Customer set to ${matchedCustomerNameOnly}.`,
+      };
+    }
+
     if (shopJustChanged) {
       const next = recalcDraft(draft, shops);
       return {

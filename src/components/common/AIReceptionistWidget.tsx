@@ -85,6 +85,7 @@ export const AIReceptionistWidget: React.FC = () => {
   );
   const [ambiguousShopChoices, setAmbiguousShopChoices] = useState<Shop[]>([]);
   const [billAccepted, setBillAccepted] = useState(false);
+  const [spokenPaidPreset, setSpokenPaidPreset] = useState<number | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [confirmedResult, setConfirmedResult] = useState<SpotBillConfirmationResult | null>(null);
   const [showShopkeeperModal, setShowShopkeeperModal] = useState(false);
@@ -139,6 +140,35 @@ export const AIReceptionistWidget: React.FC = () => {
     const unsub = storage.subscribe(sync);
     return () => unsub();
   }, []);
+
+  // Listen for Shopkeeper Mode "Live IMPULX" button click to open Live Counter Billing directly
+  useEffect(() => {
+    const handleOpenLiveBilling = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ mode?: UnifiedOrderingMode; shopId?: string }>).detail || {};
+      const nextMode: UnifiedOrderingMode = detail.mode || 'mode_a';
+      const targetShop =
+        (detail.shopId ? shops.find((s) => s.id === detail.shopId) : undefined) || selectedShop;
+      setMode(nextMode);
+      setConsentGranted(true);
+      if (detail.shopId && targetShop && targetShop.id !== selectedShopId) {
+        setSelectedShopId(targetShop.id);
+        setSelectedShopExplicitly(true);
+        setDraft(unifiedVoiceEngine.createEmptyDraft(targetShop, nextMode));
+      } else {
+        setDraft((prev) => ({
+          ...prev,
+          mode: nextMode,
+          orderType: nextMode === 'mode_a' ? 'pickup' : prev.orderType,
+        }));
+      }
+      setIsOpen(true);
+      wantListeningRef.current = true;
+      isPausedRef.current = false;
+      setIsPaused(false);
+    };
+    window.addEventListener('impulx:open-live-billing', handleOpenLiveBilling);
+    return () => window.removeEventListener('impulx:open-live-billing', handleOpenLiveBilling);
+  }, [shops, selectedShop, selectedShopId]);
 
   // Auto-sync default mode when switching between Customer & Shopkeeper routes while closed
   useEffect(() => {
@@ -587,18 +617,26 @@ export const AIReceptionistWidget: React.FC = () => {
     setDraft(res.draft);
 
     if (res.draft.items.length > 0) {
-      const isSpokenBillAcceptance =
-        res.actionHint === 'awaiting_confirmation' ||
-        /^(yes|ok|okay|accept|accept bill|accept total|sare|avunu|haan|ठीक है)$/i.test(cleaned);
-      if (isSpokenBillAcceptance) {
+      if (res.actionHint === 'partial_spot_payment') {
         setBillAccepted(true);
+        setSpokenPaidPreset(res.spokenPaidAmount ?? 0);
         setSessionStatus('waiting_confirmation');
       } else {
-        setBillAccepted(false);
-        setSessionStatus('draft_ready');
+        const isSpokenBillAcceptance =
+          res.actionHint === 'awaiting_confirmation' ||
+          /^(yes|ok|okay|accept|accept bill|accept total|sare|avunu|haan|ठीक है)$/i.test(cleaned);
+        if (isSpokenBillAcceptance) {
+          setBillAccepted(true);
+          setSessionStatus('waiting_confirmation');
+        } else {
+          setBillAccepted(false);
+          setSpokenPaidPreset(null);
+          setSessionStatus('draft_ready');
+        }
       }
     } else {
       setBillAccepted(false);
+      setSpokenPaidPreset(null);
       setSessionStatus(isListening ? 'listening' : 'ready');
     }
 
@@ -785,6 +823,7 @@ export const AIReceptionistWidget: React.FC = () => {
   const handleClearConversation = () => {
     setSegments([]);
     setBillAccepted(false);
+    setSpokenPaidPreset(null);
     setConfirmedResult(null);
     setSessionSeconds(0);
     setSessionStatus(wantListeningRef.current && !isPausedRef.current ? 'listening' : 'ready');
@@ -837,10 +876,16 @@ export const AIReceptionistWidget: React.FC = () => {
 
           <div className="relative text-left">
             <span className="font-extrabold text-xs block text-white leading-tight">
-              {language === 'te' ? 'వాయిస్ ఆర్డర్ & AI' : language === 'hi' ? 'वॉइस ऑर्डर & AI' : 'Live Voice Order AI'}
+              {isShopkeeperRoute
+                ? 'IMPULX Live Billing'
+                : language === 'te'
+                  ? 'వాయిస్ ఆర్డర్ & AI'
+                  : language === 'hi'
+                    ? 'वॉइस ऑर्डर & AI'
+                    : 'Live Voice Order AI'}
             </span>
             <span className="text-[10px] text-emerald-400 font-semibold flex items-center gap-1.5 leading-tight">
-              <span>● 24/7 Live</span>
+              <span>{isShopkeeperRoute ? '● Live Counter Mic' : '● 24/7 Live'}</span>
               {/* Subtle sound-wave movement */}
               <span aria-hidden="true" className="inline-flex items-end gap-[2px] h-2.5">
                 <span className="impulx-wave-bar-1 w-[2px] h-2 bg-emerald-400 rounded-full origin-bottom" />
@@ -1247,8 +1292,12 @@ export const AIReceptionistWidget: React.FC = () => {
                 draft={draft}
                 shop={selectedShop}
                 billAccepted={billAccepted}
+                spokenPaidPreset={spokenPaidPreset}
                 onAcceptTotalBill={handleAcceptTotalBill}
                 onResetBillAcceptance={() => setBillAccepted(false)}
+                onChangeCustomer={(customerId, customerName, customerPhone) =>
+                  setDraft((d) => ({ ...d, customerId, customerName, customerPhone }))
+                }
                 onUpdateQuantity={handleUpdateDraftQty}
                 onRemoveItem={handleRemoveDraftItem}
                 onChangeOrderType={(ot) => setDraft((d) => ({ ...d, orderType: ot }))}
@@ -1370,8 +1419,12 @@ export const AIReceptionistWidget: React.FC = () => {
                 draft={draft}
                 shop={selectedShop}
                 billAccepted={billAccepted}
+                spokenPaidPreset={spokenPaidPreset}
                 onAcceptTotalBill={handleAcceptTotalBill}
                 onResetBillAcceptance={() => setBillAccepted(false)}
+                onChangeCustomer={(customerId, customerName, customerPhone) =>
+                  setDraft((d) => ({ ...d, customerId, customerName, customerPhone }))
+                }
                 onUpdateQuantity={handleUpdateDraftQty}
                 onRemoveItem={handleRemoveDraftItem}
                 onChangeOrderType={(ot) =>

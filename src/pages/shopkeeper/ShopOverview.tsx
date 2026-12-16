@@ -76,6 +76,25 @@ export const ShopOverview: React.FC = () => {
 
         {/* CTAs */}
         <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={() =>
+              window.dispatchEvent(
+                new CustomEvent('impulx:open-live-billing', {
+                  detail: { mode: 'mode_a', shopId: shop.id },
+                })
+              )
+            }
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-gradient-to-r from-emerald-500 via-emerald-400 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-black text-xs sm:text-sm shadow-lg shadow-emerald-500/25 transition hover:scale-[1.02] active:scale-[0.98]"
+            title="Start Live IMPULX Counter Conversation Billing"
+          >
+            <span className="relative flex h-2.5 w-2.5">
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-slate-950 opacity-50" />
+              <Mic className="relative w-2.5 h-2.5" />
+            </span>
+            <Mic className="w-4 h-4 -ml-1" />
+            <span>IMPULX Live Billing</span>
+          </button>
           <Link
             to="/shopkeeper/settings"
             className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-900 font-bold text-xs sm:text-sm transition border border-slate-200"
@@ -93,6 +112,46 @@ export const ShopOverview: React.FC = () => {
             <span>Mana-AI Copilot</span>
           </Link>
         </div>
+      </div>
+
+      {/* LIVE IMPULX CONVERSATION-TO-BILLING TRIGGER CARD (Shopkeeper Mode) */}
+      <div className="bg-gradient-to-r from-slate-950 via-blue-950 to-emerald-950 text-white rounded-3xl p-4 sm:p-5 border border-emerald-500/40 shadow-lg flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="space-y-1 max-w-2xl">
+          <div className="flex items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider bg-emerald-500/20 text-emerald-300 border border-emerald-400/40 px-2.5 py-0.5 rounded-full">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
+              <span>IMPULX Live Counter AI</span>
+            </span>
+            <span className="text-[10px] text-cyan-300 font-bold">
+              Customer + Shopkeeper Voice Billing &amp; Khata QR
+            </span>
+          </div>
+          <h2 className="text-sm sm:text-base font-black text-white">
+            Speak naturally with your customer — IMPULX prepares the bill &amp; Khata QR automatically
+          </h2>
+          <p className="text-xs text-slate-300 leading-relaxed">
+            Listens live while you discuss items, adds or removes items by voice, shows a scannable spot-payment QR, and sends any unpaid balance straight to that customer&apos;s Khata with a unique Khata QR.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() =>
+            window.dispatchEvent(
+              new CustomEvent('impulx:open-live-billing', {
+                detail: { mode: 'mode_a', shopId: shop.id },
+              })
+            )
+          }
+          className="shrink-0 group relative inline-flex items-center gap-3 px-5 py-3 rounded-full bg-gradient-to-r from-emerald-400 via-emerald-500 to-teal-500 hover:from-emerald-300 hover:to-teal-400 text-slate-950 font-black shadow-[0_0_25px_rgba(16,185,129,0.5)] transition hover:scale-105 active:scale-95"
+        >
+          <Mic className="w-5 h-5" />
+          <span className="h-6 w-[1.5px] bg-slate-950/30 rounded-full" />
+          <span className="text-left leading-tight">
+            <span className="block text-sm font-black tracking-wide uppercase">IMPULX</span>
+            <span className="block text-[10px] font-bold text-slate-900">Start Live Mic Bill</span>
+          </span>
+        </button>
       </div>
 
       {/* TODAY'S SUMMARY CARDS */}

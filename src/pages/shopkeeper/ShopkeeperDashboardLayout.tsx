@@ -15,6 +15,7 @@ import {
   Globe,
   ChevronDown,
   Bot,
+  Mic,
 } from 'lucide-react';
 import { storage } from '../../services/storageService';
 import { useLanguage, Language } from '../../context/LanguageContext';
@@ -181,8 +182,22 @@ export const ShopkeeperDashboardLayout: React.FC = () => {
           })}
         </nav>
 
-        {/* Bottom Switch back to Customer View */}
+        {/* Bottom Live IMPULX Billing & Switch back to Customer View */}
         <div className="p-4 border-t border-slate-800 bg-slate-950/40 space-y-2">
+          <button
+            type="button"
+            onClick={() =>
+              window.dispatchEvent(
+                new CustomEvent('impulx:open-live-billing', {
+                  detail: { mode: 'mode_a', shopId: shop.id },
+                })
+              )
+            }
+            className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 text-xs font-black transition shadow-md"
+          >
+            <Mic className="w-3.5 h-3.5" />
+            <span>IMPULX Live Billing</span>
+          </button>
           <Link
             to="/"
             className="w-full flex items-center justify-center gap-2 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-xs font-bold transition"
@@ -213,6 +228,20 @@ export const ShopkeeperDashboardLayout: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                window.dispatchEvent(
+                  new CustomEvent('impulx:open-live-billing', {
+                    detail: { mode: 'mode_a', shopId: shop.id },
+                  })
+                )
+              }
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-500 text-slate-950 font-black text-[11px] shadow-sm"
+            >
+              <Mic className="w-3.5 h-3.5" />
+              <span>IMPULX</span>
+            </button>
             <Link
               to="/shopkeeper/orders"
               className="relative p-2 rounded-lg text-slate-600 hover:bg-slate-100"

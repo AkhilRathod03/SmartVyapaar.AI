@@ -1744,15 +1744,32 @@ class StorageService {
     let khataQrDataUrl: string | undefined;
     let khataQrReference: string | undefined;
 
-    // Move remaining unpaid balance to Customer Khata with a unique QR code
+    // Move remaining unpaid balance to THAT particular Customer's Khata with a unique QR code
     if (remainingKhataBalance > 0) {
       const customers = this.getCustomers();
-      const targetCustomer =
-        customers.find(
-          (c) =>
-            c.name.toLowerCase().includes((draft.customerName || '').toLowerCase()) ||
-            c.phone.replace(/\D/g, '').endsWith((draft.customerPhone || '').replace(/\D/g, '').slice(-8))
-        ) || customers[0];
+      const draftName = (draft.customerName || '').trim().toLowerCase();
+      const draftDigits = (draft.customerPhone || '').replace(/\D/g, '').slice(-8);
+
+      let targetCustomer =
+        (draft.customerId ? customers.find((c) => c.id === draft.customerId) : undefined) ||
+        (draftName.length >= 2
+          ? customers.find((c) => c.name.toLowerCase().includes(draftName))
+          : undefined) ||
+        (draftDigits.length >= 6
+          ? customers.find((c) => c.phone.replace(/\D/g, '').endsWith(draftDigits))
+          : undefined);
+
+      if (!targetCustomer && draft.customerName && draft.customerName.trim().length >= 2) {
+        targetCustomer = this.addCustomer({
+          name: draft.customerName.trim(),
+          phone: draft.customerPhone || '+91 98000 00000',
+          locality: shop.locality || 'Local Area',
+        });
+      }
+
+      if (!targetCustomer) {
+        targetCustomer = customers[0];
+      }
 
       const prevBal = targetCustomer ? targetCustomer.khataBalance : 0;
       const newBal = prevBal + remainingKhataBalance;
