@@ -125,13 +125,13 @@ export const ShopDetailPage: React.FC = () => {
       const item = inventory.find((i) => i.id === itemId);
       return item
         ? {
-            product: item,
-            requestedQuantity: qty,
-            unitPrice: item.price,
-            itemTotal: item.price * qty,
-            availableQuantity: item.quantity,
-            isSufficient: item.quantity >= qty,
-          }
+          product: item,
+          requestedQuantity: qty,
+          unitPrice: item.price,
+          itemTotal: item.price * qty,
+          availableQuantity: item.quantity,
+          isSufficient: item.quantity >= qty,
+        }
         : null;
     })
     .filter(Boolean);
@@ -273,7 +273,7 @@ export const ShopDetailPage: React.FC = () => {
           const utter = new SpeechSynthesisUtterance(msg);
           utter.rate = 1.02;
           window.speechSynthesis.speak(utter);
-        } catch {}
+        } catch { }
       }
     }
   };
@@ -354,7 +354,7 @@ export const ShopDetailPage: React.FC = () => {
       if (active) {
         try {
           recognitionRef.current?.abort();
-        } catch {}
+        } catch { }
         running = false;
         setIsVoiceListening(false);
       } else if (isMountedRef.current) {
@@ -371,7 +371,7 @@ export const ShopDetailPage: React.FC = () => {
       if (restartTimer) clearTimeout(restartTimer);
       try {
         recognitionRef.current?.abort();
-      } catch {}
+      } catch { }
     };
   }, [language, shop.id]);
 
@@ -564,11 +564,10 @@ export const ShopDetailPage: React.FC = () => {
                 <button
                   key={cat}
                   onClick={() => setSelectedCategory(cat)}
-                  className={`px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap transition ${
-                    selectedCategory === cat
+                  className={`px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap transition ${selectedCategory === cat
                       ? 'bg-slate-900 text-white'
                       : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
-                  }`}
+                    }`}
                 >
                   {cat}
                 </button>
@@ -585,11 +584,10 @@ export const ShopDetailPage: React.FC = () => {
               return (
                 <div
                   key={item.id}
-                  className={`bg-white rounded-3xl p-4 border transition flex flex-col justify-between ${
-                    isOutOfStock
+                  className={`bg-white rounded-3xl p-4 border transition flex flex-col justify-between ${isOutOfStock
                       ? 'border-slate-200 opacity-60'
                       : 'border-slate-200 hover:border-emerald-400 hover:shadow-sm'
-                  }`}
+                    }`}
                 >
                   <div>
                     <div className="flex items-start justify-between gap-2 mb-1.5">
@@ -846,11 +844,10 @@ export const ShopDetailPage: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => setPaymentMethod('upi')}
-                      className={`p-2.5 rounded-xl border text-xs font-extrabold flex items-center justify-center gap-1.5 transition ${
-                        paymentMethod === 'upi'
+                      className={`p-2.5 rounded-xl border text-xs font-extrabold flex items-center justify-center gap-1.5 transition ${paymentMethod === 'upi'
                           ? 'border-emerald-500 bg-emerald-50 text-emerald-950'
                           : 'border-slate-200 bg-white text-slate-700'
-                      }`}
+                        }`}
                     >
                       <QrCode className="w-4 h-4 text-emerald-600" />
                       <span>UPI / QR Scan</span>
@@ -858,11 +855,10 @@ export const ShopDetailPage: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => setPaymentMethod('cash')}
-                      className={`p-2.5 rounded-xl border text-xs font-extrabold flex items-center justify-center gap-1.5 transition ${
-                        paymentMethod === 'cash'
+                      className={`p-2.5 rounded-xl border text-xs font-extrabold flex items-center justify-center gap-1.5 transition ${paymentMethod === 'cash'
                           ? 'border-emerald-500 bg-emerald-50 text-emerald-950'
                           : 'border-slate-200 bg-white text-slate-700'
-                      }`}
+                        }`}
                     >
                       <DollarSign className="w-4 h-4 text-emerald-600" />
                       <span>Cash on Delivery</span>
