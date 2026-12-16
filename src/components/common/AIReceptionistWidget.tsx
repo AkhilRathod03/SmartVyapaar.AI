@@ -976,8 +976,8 @@ export const AIReceptionistWidget: React.FC = () => {
                 type="button"
                 onClick={() => handleSwitchMode('mode_b')}
                 className={`py-1.5 px-2.5 rounded-lg text-[11px] font-black transition flex items-center justify-center gap-1.5 ${mode === 'mode_b'
-                    ? 'bg-gradient-to-r from-blue-600 to-emerald-500 text-white shadow'
-                    : 'text-slate-400 hover:text-white'
+                  ? 'bg-gradient-to-r from-blue-600 to-emerald-500 text-white shadow'
+                  : 'text-slate-400 hover:text-white'
                   }`}
               >
                 <span>Mode B: Home Order</span>
@@ -986,8 +986,8 @@ export const AIReceptionistWidget: React.FC = () => {
                 type="button"
                 onClick={() => handleSwitchMode('mode_a')}
                 className={`py-1.5 px-2.5 rounded-lg text-[11px] font-black transition flex items-center justify-center gap-1.5 ${mode === 'mode_a'
-                    ? 'bg-gradient-to-r from-emerald-500 to-teal-500 text-slate-950 shadow'
-                    : 'text-slate-400 hover:text-white'
+                  ? 'bg-gradient-to-r from-emerald-500 to-teal-500 text-slate-950 shadow'
+                  : 'text-slate-400 hover:text-white'
                   }`}
               >
                 <span>Mode A: Live Shop Billing</span>
@@ -1079,8 +1079,8 @@ export const AIReceptionistWidget: React.FC = () => {
                       type="button"
                       onClick={() => handleSelectShop(s)}
                       className={`w-full text-left p-2 rounded-xl border transition text-[11px] flex items-center justify-between ${s.id === selectedShop.id
-                          ? 'bg-emerald-950/70 border-emerald-500 text-white'
-                          : 'bg-slate-900/70 border-slate-800 hover:border-slate-600 text-slate-200'
+                        ? 'bg-emerald-950/70 border-emerald-500 text-white'
+                        : 'bg-slate-900/70 border-slate-800 hover:border-slate-600 text-slate-200'
                         }`}
                     >
                       <div>
@@ -1269,10 +1269,10 @@ export const AIReceptionistWidget: React.FC = () => {
                         <div className="flex items-center justify-between text-[10px]">
                           <span
                             className={`font-black px-2 py-0.5 rounded-full ${seg.speaker === 'Shopkeeper'
-                                ? 'bg-emerald-500/20 text-emerald-300'
-                                : seg.speaker === 'Customer'
-                                  ? 'bg-blue-500/20 text-blue-300'
-                                  : 'bg-slate-700 text-slate-300'
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : seg.speaker === 'Customer'
+                                ? 'bg-blue-500/20 text-blue-300'
+                                : 'bg-slate-700 text-slate-300'
                               }`}
                           >
                             {seg.speaker}
@@ -1334,8 +1334,8 @@ export const AIReceptionistWidget: React.FC = () => {
                     type="button"
                     onClick={isListening ? handlePauseListening : handleStartLiveVoice}
                     className={`flex-1 py-2.5 px-3.5 rounded-xl font-black text-xs flex items-center justify-center gap-2 transition shadow-md ${isListening
-                        ? 'bg-emerald-500 text-slate-950'
-                        : 'bg-white text-slate-950 hover:bg-emerald-50'
+                      ? 'bg-emerald-500 text-slate-950'
+                      : 'bg-white text-slate-950 hover:bg-emerald-50'
                       }`}
                   >
                     {isListening ? (
@@ -1379,8 +1379,8 @@ export const AIReceptionistWidget: React.FC = () => {
                   >
                     <div
                       className={`max-w-[88%] rounded-2xl p-3 text-xs leading-relaxed ${msg.sender === 'user'
-                          ? 'bg-blue-600 text-white rounded-br-none font-semibold shadow-sm'
-                          : 'bg-slate-900 text-slate-100 rounded-bl-none border border-slate-800'
+                        ? 'bg-blue-600 text-white rounded-br-none font-semibold shadow-sm'
+                        : 'bg-slate-900 text-slate-100 rounded-bl-none border border-slate-800'
                         }`}
                     >
                       <p className="whitespace-pre-line">{msg.text}</p>
