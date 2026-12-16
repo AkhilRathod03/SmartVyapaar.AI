@@ -39,7 +39,7 @@ export const ShopDetailPage: React.FC = () => {
   const { t, language } = useLanguage();
 
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
-  const [basket, setBasket] = useState<Record<string, number>>({});
+  const [basket, setBasket] = useState<Record<string, number>>(() => storage.getShopBasket(shop.id));
   const [showCallModal, setShowCallModal] = useState(false);
   const [showShopQRModal, setShowShopQRModal] = useState(false);
   const [shopQRDataUrl, setShopQRDataUrl] = useState<string>('');
@@ -72,6 +72,19 @@ export const ShopDetailPage: React.FC = () => {
     return () => unsub();
   }, [shop.id]);
 
+  // Keep page basket synced with shared storage / 24/7 AI widget edits
+  useEffect(() => {
+    setBasket(storage.getShopBasket(shop.id));
+    const onBasketSync = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ shopId: string; basket: Record<string, number>; source: string }>).detail;
+      if (detail && detail.shopId === shop.id && detail.source !== 'shop_page') {
+        setBasket(detail.basket);
+      }
+    };
+    window.addEventListener('impulx:basket-sync', onBasketSync);
+    return () => window.removeEventListener('impulx:basket-sync', onBasketSync);
+  }, [shop.id]);
+
   // Generate Store QR Code on mount
   useEffect(() => {
     let active = true;
@@ -90,16 +103,20 @@ export const ShopDetailPage: React.FC = () => {
       ? inventory
       : inventory.filter((item) => item.category === selectedCategory);
 
-  const updateBasketQty = (item: InventoryItem, delta: number) => {
+  const updateBasketQty = (item: InventoryItem, delta: number, exactQty?: number) => {
     setBasket((prev) => {
       const current = prev[item.id] || 0;
-      const next = Math.max(0, current + delta);
-      if (next === 0) {
-        const copy = { ...prev };
-        delete copy[item.id];
-        return copy;
+      const rawNext = exactQty !== undefined ? exactQty : current + delta;
+      const next = Math.min(Math.max(1, item.quantity), Math.max(0, rawNext));
+      let updated: Record<string, number>;
+      if (rawNext <= 0) {
+        updated = { ...prev };
+        delete updated[item.id];
+      } else {
+        updated = { ...prev, [item.id]: next };
       }
-      return { ...prev, [item.id]: next };
+      storage.setShopBasket(shop.id, updated, 'shop_page');
+      return updated;
     });
   };
 
@@ -145,16 +162,39 @@ export const ShopDetailPage: React.FC = () => {
     }
 
     const currentInventory = inventoryRef.current;
-    const parsedReqs = aiService.parseCustomerRequest(trimmed);
     const isRemove =
       lower.includes('remove ') ||
       lower.includes('delete ') ||
       lower.includes('minus ') ||
       lower.includes('teeseyi') ||
       lower.includes('hata do');
+    const isExactOnlyQty =
+      lower.includes('only') ||
+      lower.includes('just ') ||
+      lower.includes('keep ') ||
+      lower.includes('this much') ||
+      lower.includes('quantity only') ||
+      lower.includes('matram');
+
+    const cleanedClause = trimmed
+      .replace(/\b(?:from\s+(?:the\s+|my\s+)?cart|from\s+(?:the\s+|my\s+)?basket|from\s+(?:the\s+|my\s+)?order)\b/gi, ' ')
+      .trim();
+    const parsedReqs = aiService.parseCustomerRequest(cleanedClause);
 
     const matchesFound: string[] = [];
     const matchedIds = new Set<string>();
+
+    // Generic "remove this item from cart" without naming product
+    if (isRemove && parsedReqs.length === 0 && /\b(?:this item|that item|last item|it|this)\b/i.test(lower)) {
+      const currentIds = Object.keys(storage.getShopBasket(shop.id));
+      const lastId = currentIds[currentIds.length - 1];
+      const lastItem = lastId ? currentInventory.find((i) => i.id === lastId) : undefined;
+      if (lastItem) {
+        updateBasketQty(lastItem, 0, 0);
+        setVoiceFeedback(`Removed ${lastItem.productName} from cart.`);
+      }
+      return;
+    }
 
     if (parsedReqs.length > 0) {
       for (const req of parsedReqs) {
@@ -166,12 +206,41 @@ export const ShopDetailPage: React.FC = () => {
 
         if (match && !matchedIds.has(match.id) && match.quantity > 0) {
           matchedIds.add(match.id);
-          const delta = isRemove ? -Math.max(1, req.quantity) : Math.min(match.quantity, Math.max(1, req.quantity));
-          updateBasketQty(match, delta);
-          matchesFound.push(`${isRemove ? '-' : '+'}${Math.abs(delta)}× ${match.productName}`);
+          if (isExactOnlyQty) {
+            const targetQty = Math.min(match.quantity, Math.max(1, req.quantity));
+            updateBasketQty(match, 0, targetQty);
+            matchesFound.push(`=${targetQty}× ${match.productName} only`);
+          } else if (isRemove) {
+            const hasNum = /\b\d+\b/.test(cleanedClause);
+            const cur = storage.getShopBasket(shop.id)[match.id] || 0;
+            if (hasNum && req.quantity > 0 && req.quantity < cur) {
+              updateBasketQty(match, -req.quantity);
+              matchesFound.push(`-${req.quantity}× ${match.productName}`);
+            } else {
+              updateBasketQty(match, 0, 0);
+              matchesFound.push(`Removed ${match.productName}`);
+            }
+          } else {
+            const delta = Math.min(match.quantity, Math.max(1, req.quantity));
+            updateBasketQty(match, delta);
+            matchesFound.push(`+${delta}× ${match.productName}`);
+          }
         }
       }
     } else {
+      // Exact "only N" update on last item in cart if product wasn't repeated
+      if (isExactOnlyQty) {
+        const numMatch = lower.match(/\b(\d+)\b/);
+        const currentIds = Object.keys(storage.getShopBasket(shop.id));
+        const lastId = currentIds[currentIds.length - 1];
+        const lastItem = lastId ? currentInventory.find((i) => i.id === lastId) : undefined;
+        if (numMatch && lastItem) {
+          const targetQty = Math.min(lastItem.quantity, Math.max(1, parseInt(numMatch[1], 10)));
+          updateBasketQty(lastItem, 0, targetQty);
+          setVoiceFeedback(`Updated ${lastItem.productName} to ${targetQty} only.`);
+          return;
+        }
+      }
       // Single-keyword fallback avoiding duplicate prefix overlap
       for (const item of currentInventory) {
         if (item.quantity <= 0) continue;
@@ -180,8 +249,16 @@ export const ShopDetailPage: React.FC = () => {
         if (lower.includes(pName) || keywords.some((kw) => lower.includes(kw))) {
           const numMatch = lower.match(/\b(\d+)\b/);
           const qty = numMatch ? Math.min(item.quantity, Math.max(1, parseInt(numMatch[1], 10))) : 1;
-          updateBasketQty(item, isRemove ? -qty : qty);
-          matchesFound.push(`${isRemove ? '-' : '+'}${qty}× ${item.productName}`);
+          if (isExactOnlyQty) {
+            updateBasketQty(item, 0, qty);
+            matchesFound.push(`=${qty}× ${item.productName} only`);
+          } else if (isRemove) {
+            updateBasketQty(item, 0, 0);
+            matchesFound.push(`Removed ${item.productName}`);
+          } else {
+            updateBasketQty(item, qty);
+            matchesFound.push(`+${qty}× ${item.productName}`);
+          }
           break;
         }
       }
@@ -210,10 +287,11 @@ export const ShopDetailPage: React.FC = () => {
     if (!SpeechRecognition) return;
 
     let running = false;
+    let widgetOwnsMic = false;
     let restartTimer: any = null;
 
     const startAutoListener = () => {
-      if (!isMountedRef.current || running) return;
+      if (!isMountedRef.current || running || widgetOwnsMic) return;
       try {
         const recognition = new SpeechRecognition();
         recognitionRef.current = recognition;
@@ -251,7 +329,7 @@ export const ShopDetailPage: React.FC = () => {
             setIsVoiceListening(false);
             return;
           }
-          if (isMountedRef.current) {
+          if (isMountedRef.current && !widgetOwnsMic) {
             restartTimer = setTimeout(startAutoListener, 500);
           }
         };
@@ -259,7 +337,7 @@ export const ShopDetailPage: React.FC = () => {
         recognition.onend = () => {
           running = false;
           setIsVoiceListening(false);
-          if (isMountedRef.current) {
+          if (isMountedRef.current && !widgetOwnsMic) {
             restartTimer = setTimeout(startAutoListener, 250);
           }
         };
@@ -270,9 +348,25 @@ export const ShopDetailPage: React.FC = () => {
       }
     };
 
+    const onWidgetMicState = (evt: Event) => {
+      const active = Boolean((evt as CustomEvent<{ active: boolean }>).detail?.active);
+      widgetOwnsMic = active;
+      if (active) {
+        try {
+          recognitionRef.current?.abort();
+        } catch {}
+        running = false;
+        setIsVoiceListening(false);
+      } else if (isMountedRef.current) {
+        restartTimer = setTimeout(startAutoListener, 300);
+      }
+    };
+    window.addEventListener('impulx:widget-mic-state', onWidgetMicState);
+
     const bootTimer = setTimeout(startAutoListener, 250);
     return () => {
       isMountedRef.current = false;
+      window.removeEventListener('impulx:widget-mic-state', onWidgetMicState);
       clearTimeout(bootTimer);
       if (restartTimer) clearTimeout(restartTimer);
       try {
@@ -352,6 +446,7 @@ export const ShopDetailPage: React.FC = () => {
     setPlacedOrder(newOrder);
     setBillPassword('');
     setBasket({});
+    storage.setShopBasket(shop.id, {}, 'shop_page');
   };
 
   return (

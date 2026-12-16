@@ -23,6 +23,7 @@ export interface UnifiedProcessResult {
     | 'ask_shop'
     | 'items_updated'
     | 'awaiting_confirmation'
+    | 'place_home_order_now'
     | 'partial_spot_payment'
     | 'confirmed'
     | 'cancelled'
@@ -426,12 +427,15 @@ class UnifiedVoiceEngine {
       }
     }
 
-    // 3. Explicit Cancel Draft
+    // 3. Explicit Cancel / Clear Cart
     if (
       lower === 'cancel' ||
       lower.includes('cancel order') ||
       lower.includes('cancel bill') ||
       lower.includes('clear order') ||
+      lower.includes('clear cart') ||
+      lower.includes('empty cart') ||
+      lower.includes('remove all items') ||
       lower.includes('రద్దు') ||
       lower.includes('रद्द')
     ) {
@@ -441,10 +445,10 @@ class UnifiedVoiceEngine {
         draft: cleared,
         actionHint: 'cancelled',
         langCode,
-        replyEn: 'Order draft cancelled. Let me know anytime if you need anything else.',
-        replyTe: 'ఆర్డర్ డ్రాఫ్ట్ రద్దు చేయబడింది. మళ్లీ ఆర్డర్ చేయాలంటే చెప్పండి.',
-        replyHi: 'ऑर्डर ड्राफ्ट रद्द कर दिया गया है। कुछ और चाहिए तो बताएं।',
-        ttsText: 'Order cancelled.',
+        replyEn: 'Cart cleared. Let me know anytime what you would like to order.',
+        replyTe: 'కార్ట్ ఖాళీ చేయబడింది. మళ్లీ ఏం ఆర్డర్ చేయాలో చెప్పండి.',
+        replyHi: 'कार्ट खाली कर दिया गया है। बताएं आपको क्या ऑर्डर करना है।',
+        ttsText: 'Cart cleared.',
       };
     }
 
@@ -508,19 +512,46 @@ class UnifiedVoiceEngine {
       };
     }
 
-    // 5. Explicit Confirmation Intent ("yes, that's fine. prepare my order" / "confirm order")
+    // 5. Explicit Autonomous Order Submission vs Confirmation QR
+    const isDirectOrderPlace =
+      draft.mode === 'mode_b' &&
+      draft.items.length > 0 &&
+      (lower.includes('order the items') ||
+        lower.includes('order items') ||
+        lower.includes('order all') ||
+        lower.includes('order now') ||
+        lower.includes('place order') ||
+        lower.includes('place my order') ||
+        lower.includes('send order') ||
+        lower.includes('submit order') ||
+        lower.includes('confirm order') ||
+        lower.includes('order pettu') ||
+        lower.includes('bhej do') ||
+        lower.includes('ఆర్డర్ పెట్టు') ||
+        lower.includes('ऑर्डर लगाओ'));
+
+    if (isDirectOrderPlace) {
+      draft.status = 'confirmed';
+      const next = recalcDraft(draft, shops);
+      return {
+        draft: next,
+        actionHint: 'place_home_order_now',
+        langCode,
+        replyEn: `Placing your order for ${next.items.length} item(s) (Total ₹${next.total}) with ${activeShop.name} now...`,
+        replyTe: `${activeShop.name} లో ${next.items.length} సరుకుల ఆర్డర్ (₹${next.total}) ఇప్పుడు పంపబడుతోంది...`,
+        replyHi: `${activeShop.name} में ${next.items.length} सामान का ऑर्डर (₹${next.total}) अभी भेजा जा रहा है...`,
+        ttsText: `Placing your order with ${activeShop.name} for ${next.total} rupees now.`,
+      };
+    }
+
     const isConfirmSpeech =
-      lower.includes('confirm order') ||
       lower.includes('confirm bill') ||
-      lower.includes('place order') ||
-      lower.includes('place my order') ||
+      lower.includes('accept bill') ||
+      lower.includes('make bill') ||
+      lower.includes('prepare bill') ||
       lower.includes('prepare my order') ||
       lower.includes("that's fine") ||
-      lower.includes('order pettu') ||
-      lower.includes('bhej do') ||
       lower.includes('ఖాయం') ||
-      lower.includes('ఆర్డర్ పెట్టు') ||
-      lower.includes('ऑर्डर लगाओ') ||
       lower === 'confirm' ||
       lower === 'yes confirm';
 
@@ -533,21 +564,21 @@ class UnifiedVoiceEngine {
         langCode,
         replyEn:
           draft.mode === 'mode_a'
-            ? `Draft bill ready for ₹${next.total}. Please tap "Confirm Order" after customer reviews the summary to finalize the invoice and save the sale.`
-            : `Order summary ready for ${activeShop.name} (Total: ₹${next.total}). Please tap "Confirm & Send Order" below to submit your request.`,
+            ? `Draft bill ready for ₹${next.total}. Please confirm payment method or spot QR below.`
+            : `Order bill ready for ${activeShop.name} (Total: ₹${next.total}). Scan Spot QR or say "Order the items" to submit.`,
         replyTe:
           draft.mode === 'mode_a'
-            ? `₹${next.total} డ్రాఫ్ట్ బిల్లు సిద్ధంగా ఉంది. కస్టమర్ నిర్ధారించిన తర్వాత "Confirm Order" బటన్ నొక్కండి.`
-            : `${activeShop.name} కోసం ₹${next.total} ఆర్డర్ సిద్ధంగా ఉంది. పంపడానికి "Confirm Order" నొక్కండి.`,
+            ? `₹${next.total} డ్రాఫ్ట్ బిల్లు సిద్ధంగా ఉంది. క్రింద QR లేదా నిర్ధారణ నొక్కండి.`
+            : `${activeShop.name} కోసం ₹${next.total} బిల్లు సిద్ధంగా ఉంది. "ఆర్డర్ పెట్టు" అని చెప్పండి.`,
         replyHi:
           draft.mode === 'mode_a'
-            ? `₹${next.total} का ड्राफ्ट बिल तैयार है। ग्राहक की पुष्टि के बाद "Confirm Order" दबाएं।`
-            : `${activeShop.name} के लिए ₹${next.total} का ऑर्डर तैयार है। भेजने के लिए "Confirm Order" दबाएं।`,
-        ttsText: `Draft total is ${next.total} rupees. Please confirm on screen to finalize.`,
+            ? `₹${next.total} का ड्राफ्ट बिल तैयार है। नीचे पुष्टि करें।`
+            : `${activeShop.name} के लिए ₹${next.total} का बिल तैयार है। भेजने के लिए "ऑर्डर लगाओ" बोलें।`,
+        ttsText: `Bill total is ${next.total} rupees. Say order the items to place, or scan QR.`,
       };
     }
 
-    // 6. Item Removal / Subtraction ("remove oil", "remove 1 soap", "drop sugar", "hata do", "teeseyi")
+    // 6. Item Removal / Subtraction ("remove this item from cart", "remove oil from cart", "remove 1 soap", "hata do", "teeseyi")
     const isRemoval =
       lower.includes('remove ') ||
       lower.includes('delete ') ||
@@ -564,10 +595,35 @@ class UnifiedVoiceEngine {
 
     let removedSummary = '';
     if (isRemoval) {
-      const removalClause = lower.split(/\band\s+(?:add|give|put|i need|need)\b/i)[0] || raw;
+      const cleanedRemovalRaw = raw
+        .replace(/\b(?:from\s+(?:the\s+|my\s+)?cart|from\s+(?:the\s+|my\s+)?basket|from\s+(?:the\s+|my\s+)?order)\b/gi, ' ')
+        .trim();
+      const removalClause =
+        cleanedRemovalRaw.toLowerCase().split(/\band\s+(?:add|give|put|i need|need)\b/i)[0] ||
+        cleanedRemovalRaw;
       const reqs = aiService.parseCustomerRequest(removalClause);
       const nextItems: UnifiedDraftItem[] = [];
       const removedNames: string[] = [];
+
+      const isGenericThisOrLast =
+        draft.items.length > 0 &&
+        reqs.length === 0 &&
+        /\b(?:this item|that item|it|last item|the item|this one|last one|this)\b/i.test(removalClause);
+
+      if (isGenericThisOrLast) {
+        const lastRemoved = draft.items[draft.items.length - 1];
+        draft.items = draft.items.slice(0, -1);
+        const next = recalcDraft(draft, shops);
+        return {
+          draft: next,
+          actionHint: 'items_updated',
+          langCode,
+          replyEn: `Removed ${lastRemoved.productName} from your cart. Updated total: ₹${next.total}.`,
+          replyTe: `కార్ట్ నుండి ${lastRemoved.productName} తొలగించబడింది. కొత్త మొత్తం: ₹${next.total}.`,
+          replyHi: `कार्ट से ${lastRemoved.productName} हटा दिया गया है। नया कुल: ₹${next.total}।`,
+          ttsText: `Removed ${lastRemoved.productName} from cart. Total is ${next.total} rupees.`,
+        };
+      }
 
       for (const existing of draft.items) {
         const exLower = existing.productName.toLowerCase();
@@ -581,7 +637,7 @@ class UnifiedVoiceEngine {
           .some((tok) => tok.length >= 4 && removalClause.toLowerCase().includes(tok));
 
         if (matchedReq || tokenMatch) {
-          const hasExplicitMinusQty = /\b\d+\b/.test(removalClause);
+          const hasExplicitMinusQty = /\b(?:\d+|one|two|three|four|five|oka|rendu|ek|do)\b/i.test(removalClause);
           if (hasExplicitMinusQty && matchedReq && matchedReq.quantity > 0 && matchedReq.quantity < existing.quantity) {
             const updatedQty = existing.quantity - matchedReq.quantity;
             nextItems.push({
@@ -600,8 +656,7 @@ class UnifiedVoiceEngine {
 
       if (removedNames.length > 0) {
         draft.items = nextItems;
-        removedSummary = `Removed ${removedNames.join(', ')}.`;
-        // If user did NOT also say "and add ...", return updated draft immediately
+        removedSummary = `Removed ${removedNames.join(', ')} from cart.`;
         const alsoAdding = /\b(?:and|plus)\s+(?:add|give|need|want|put)\b/i.test(lower);
         if (!alsoAdding) {
           const next = recalcDraft(draft, shops);
@@ -610,22 +665,31 @@ class UnifiedVoiceEngine {
             actionHint: 'items_updated',
             langCode,
             replyEn: `${removedSummary} Updated total at ${activeShop.name}: ₹${next.total}.`,
-            replyTe: `తొలగించబడింది: ${removedNames.join(', ')}. కొత్త మొత్తం: ₹${next.total}.`,
-            replyHi: `हटाया गया: ${removedNames.join(', ')}। नया कुल: ₹${next.total}।`,
-            ttsText: `Updated your order. New total is ${next.total} rupees.`,
+            replyTe: `కార్ట్ నుండి తొలగించబడింది: ${removedNames.join(', ')}. కొత్త మొత్తం: ₹${next.total}.`,
+            replyHi: `कार्ट से हटाया गया: ${removedNames.join(', ')}। नया कुल: ₹${next.total}।`,
+            ttsText: `Removed from cart. New total is ${next.total} rupees.`,
           };
         }
       }
     }
 
-    // 7. Correction / Quantity Update ("actually make it 3 kg", "change rice to 3", "make it 2")
+    // 7. Correction / Exact "Only This Much Quantity" Update
+    // Handles: "actually make it 3 kg", "i want 2 soaps only", "i want this much quantity 2 only", "keep 1 only"
     const isCorrection =
       lower.includes('actually') ||
       lower.includes('make it') ||
       lower.includes('change ') ||
       lower.includes('instead') ||
       lower.includes('update ') ||
-      lower.includes('badle');
+      lower.includes('badle') ||
+      lower.includes('only') ||
+      lower.includes('just ') ||
+      lower.includes('keep ') ||
+      lower.includes('set ') ||
+      lower.includes('this much') ||
+      lower.includes('quantity only') ||
+      lower.includes('matram') ||
+      lower.includes('sirf');
 
     // 8. Check order status or Khata PDF intents in Mode B
     if (
@@ -679,9 +743,20 @@ class UnifiedVoiceEngine {
         : raw;
     const parsedRequests = aiService.parseCustomerRequest(addClause);
 
-    // Handle "Actually make it 3 kg" when user didn't repeat the product name -> update the LAST added item!
+    // Handle "Actually make it 3 kg" or "I want 2 quantity only" when user didn't repeat the product name -> update the LAST added item!
     if (isCorrection && parsedRequests.length === 0 && draft.items.length > 0) {
-      const qtyMatch = lower.match(/\b(\d+(?:\.\d+)?)\b/);
+      const normalizedQtyStr = lower
+        .replace(/\b(one|oka|ek)\b/gi, '1')
+        .replace(/\b(two|rendu|do)\b/gi, '2')
+        .replace(/\b(three|moodu|teen)\b/gi, '3')
+        .replace(/\b(four|naalugu|char)\b/gi, '4')
+        .replace(/\b(five|aidu|paanch)\b/gi, '5')
+        .replace(/\b(six|aaru|chhe)\b/gi, '6')
+        .replace(/\b(seven|edu|saat)\b/gi, '7')
+        .replace(/\b(eight|enimidi|aath)\b/gi, '8')
+        .replace(/\b(nine|tommidi|nau)\b/gi, '9')
+        .replace(/\b(ten|padi|das)\b/gi, '10');
+      const qtyMatch = normalizedQtyStr.match(/\b(\d+(?:\.\d+)?)\b/);
       if (qtyMatch) {
         const newQty = Math.max(1, Math.round(parseFloat(qtyMatch[1])));
         const lastIdx = draft.items.length - 1;
