@@ -20,6 +20,7 @@ import {
 import { storage } from '../../services/storageService';
 import { useLanguage, Language } from '../../context/LanguageContext';
 import { AIReceptionistWidget } from '../../components/common/AIReceptionistWidget';
+import { Live24x7ReceptionistControl } from '../../components/shopkeeper/Live24x7ReceptionistControl';
 
 export const ShopkeeperDashboardLayout: React.FC = () => {
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
@@ -320,6 +321,9 @@ export const ShopkeeperDashboardLayout: React.FC = () => {
             </div>
           </div>
         )}
+
+        {/* Permanently Available 24/7 Live AI Receptionist Bar */}
+        <Live24x7ReceptionistControl shopId={shop.id} />
 
         {/* Page Content */}
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-6xl w-full mx-auto pb-24 md:pb-8">

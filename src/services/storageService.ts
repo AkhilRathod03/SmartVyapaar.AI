@@ -2213,6 +2213,64 @@ class StorageService {
     } catch { }
   }
 
+  // CLOUD REALTIME SYNC HELPERS (Supabase Postgres -> Local Dashboard State)
+  public syncCloudOrders(cloudOrders: Order[]): number {
+    if (!cloudOrders || cloudOrders.length === 0) return 0;
+    const localAll = this.getOrders();
+    const byId = new Map(localAll.map((o) => [o.id, o]));
+    let addedCount = 0;
+
+    for (const cloud of cloudOrders) {
+      const existing = byId.get(cloud.id);
+      if (!existing) {
+        byId.set(cloud.id, cloud);
+        addedCount += 1;
+      } else {
+        byId.set(cloud.id, {
+          ...existing,
+          ...cloud,
+          qrCodeDataUrl: existing.qrCodeDataUrl || cloud.qrCodeDataUrl,
+          qrReference: existing.qrReference || cloud.qrReference,
+        });
+      }
+    }
+
+    const merged = Array.from(byId.values());
+    // Keep newly inserted cloud orders at top
+    const cloudIds = new Set(cloudOrders.map((c) => c.id));
+    merged.sort((a, b) => {
+      const aCloud = cloudIds.has(a.id) ? 1 : 0;
+      const bCloud = cloudIds.has(b.id) ? 1 : 0;
+      if (aCloud !== bCloud) return bCloud - aCloud;
+      return 0;
+    });
+
+    localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(merged));
+    this.notify();
+    return addedCount;
+  }
+
+  public syncCloudInventory(
+    shopId: string,
+    cloudItems: Array<{ id: string; quantity: number; status: 'in_stock' | 'low_stock' | 'out_of_stock' }>
+  ) {
+    if (!cloudItems || cloudItems.length === 0) return;
+    const map = new Map(cloudItems.map((c) => [c.id, c]));
+    const updated = this.getInventory().map((item) => {
+      if (item.shopId !== shopId) return item;
+      const match = map.get(item.id);
+      if (!match) return item;
+      return {
+        ...item,
+        quantity: match.quantity,
+        status: match.status,
+        lastUpdated: 'Synced just now',
+      };
+    });
+    localStorage.setItem(STORAGE_KEYS.INVENTORY, JSON.stringify(updated));
+    this.notify();
+  }
+
   // RESET
   public resetToDemoData() {
     localStorage.setItem(STORAGE_KEYS.SHOPS, JSON.stringify(INITIAL_SHOPS));

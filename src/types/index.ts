@@ -223,7 +223,7 @@ export interface Order {
   paidAmount?: number;
 
   // Unified AI Source & Billing Audit
-  orderSource?: 'IMPULX AI Voice/Text' | 'Store QR Portal' | 'Direct';
+  orderSource?: 'IMPULX AI Voice/Text' | '24/7 AI Call Receptionist' | 'Store QR Portal' | 'Direct';
   deliveryInstructions?: string;
   discount?: number;
   tax?: number;

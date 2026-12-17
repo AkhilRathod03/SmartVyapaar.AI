@@ -1,6 +1,7 @@
 import { Order, OrderStatus } from '../types';
 import { storage } from './storageService';
 import { voiceBiometrics } from './voiceBiometricsService';
+import { receptionistBackend } from './receptionistBackendService';
 
 export type OrderVoiceIntent =
   | 'accept_order'
@@ -895,6 +896,17 @@ export function executeOrderVoiceCommand(params: {
 
   const summary = stepLabels.join(' → ');
   const spokenConfirmation = `Order ${currentOrder.orderNumber}, ${summary}.`;
+
+  // Persist status change to Supabase Postgres & send customer notification if running in browser
+  if (typeof fetch !== 'undefined') {
+    void receptionistBackend.syncOrderStatusToCloud({
+      orderId: currentOrder.id,
+      status: currentOrder.status,
+      spokenText: chosenText,
+      prepMinutes: currentOrder.prepDurationMinutes,
+      rejectReason: parsed.rejectReason,
+    });
+  }
 
   return {
     success: true,

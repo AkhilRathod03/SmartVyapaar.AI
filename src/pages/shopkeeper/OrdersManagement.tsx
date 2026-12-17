@@ -31,6 +31,7 @@ import { Order, OrderStatus, DeliveryPartner } from '../../types';
 import { useLanguage } from '../../context/LanguageContext';
 import { OrdersVoiceControlBar } from '../../components/shopkeeper/OrdersVoiceControlBar';
 import { OrderVoiceExecutionResult } from '../../services/orderVoiceService';
+import { receptionistBackend } from '../../services/receptionistBackendService';
 
 export const OrdersManagement: React.FC = () => {
   const shop = storage.getShopById('shop-1') || storage.getShops()[0];
@@ -177,14 +178,28 @@ export const OrdersManagement: React.FC = () => {
     storage.acceptOrder(orderId);
     storage.startPackingOrder(orderId, durationMinutes);
     setActiveTab('active');
+    void receptionistBackend.syncOrderStatusToCloud({
+      orderId,
+      status: 'preparing',
+      prepMinutes: durationMinutes,
+    });
   };
 
   const handleStartPacking = (orderId: string, durationMinutes: number) => {
     storage.startPackingOrder(orderId, durationMinutes);
+    void receptionistBackend.syncOrderStatusToCloud({
+      orderId,
+      status: 'preparing',
+      prepMinutes: durationMinutes,
+    });
   };
 
   const handleMarkReady = (orderId: string) => {
     storage.markOrderReady(orderId);
+    void receptionistBackend.syncOrderStatusToCloud({
+      orderId,
+      status: 'ready',
+    });
   };
 
   const handleAssignPartner = (orderId: string, partnerId: string) => {
@@ -197,6 +212,10 @@ export const OrdersManagement: React.FC = () => {
 
   const handleHandOver = (orderId: string) => {
     storage.handOverOrder(orderId);
+    void receptionistBackend.syncOrderStatusToCloud({
+      orderId,
+      status: 'out_for_delivery',
+    });
   };
 
   const handleOpenCompleteModal = (order: Order) => {
@@ -218,8 +237,15 @@ export const OrdersManagement: React.FC = () => {
 
   const handleConfirmReject = () => {
     if (!orderToReject) return;
-    storage.rejectOrder(orderToReject.id, rejectReason);
+    const rejectedId = orderToReject.id;
+    const reason = rejectReason;
+    storage.rejectOrder(rejectedId, reason);
     setOrderToReject(null);
+    void receptionistBackend.syncOrderStatusToCloud({
+      orderId: rejectedId,
+      status: 'rejected',
+      rejectReason: reason,
+    });
   };
 
   const handleDownloadInvoice = async (order: Order) => {
