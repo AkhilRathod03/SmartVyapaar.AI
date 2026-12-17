@@ -164,7 +164,7 @@ export const OrdersManagement: React.FC = () => {
       gain.connect(ctx.destination);
       osc.start(ctx.currentTime);
       osc.stop(ctx.currentTime + 0.6);
-    } catch {}
+    } catch { }
   };
 
   // Actions
@@ -300,8 +300,8 @@ export const OrdersManagement: React.FC = () => {
               {language === 'te'
                 ? 'రియల్-టైమ్ ఆర్డర్ మేనేజ్‌మెంట్'
                 : language === 'hi'
-                ? 'रीयल-टाइम ऑर्डर संचालन'
-                : 'Real-Time Order Operating System'}
+                  ? 'रीयल-टाइम ऑर्डर संचालन'
+                  : 'Real-Time Order Operating System'}
             </h1>
             <span className="text-[10px] bg-emerald-100 text-emerald-800 font-bold px-2.5 py-0.5 rounded-full flex items-center gap-1">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-ping"></span>
@@ -348,24 +348,22 @@ export const OrdersManagement: React.FC = () => {
         {/* TAB 1: NEW ORDERS */}
         <button
           onClick={() => setActiveTab('new')}
-          className={`flex-1 min-w-[140px] flex items-center justify-center gap-2.5 py-3 px-4 rounded-xl text-xs sm:text-sm font-extrabold transition shadow-sm ${
-            activeTab === 'new'
+          className={`flex-1 min-w-[140px] flex items-center justify-center gap-2.5 py-3 px-4 rounded-xl text-xs sm:text-sm font-extrabold transition shadow-sm ${activeTab === 'new'
               ? 'bg-amber-500 text-slate-950 shadow-md ring-2 ring-amber-300'
               : 'bg-white/70 hover:bg-white text-slate-700'
-          }`}
+            }`}
         >
           <span className="flex items-center gap-1.5">
             <AlertCircle className={`w-4 h-4 ${newOrders.length > 0 ? 'animate-bounce text-amber-950' : ''}`} />
             <span>1. NEW ORDERS</span>
           </span>
           <span
-            className={`px-2 py-0.5 rounded-full text-[11px] font-black ${
-              activeTab === 'new'
+            className={`px-2 py-0.5 rounded-full text-[11px] font-black ${activeTab === 'new'
                 ? 'bg-slate-950 text-amber-400'
                 : newOrders.length > 0
-                ? 'bg-amber-500 text-slate-950 animate-pulse'
-                : 'bg-slate-200 text-slate-600'
-            }`}
+                  ? 'bg-amber-500 text-slate-950 animate-pulse'
+                  : 'bg-slate-200 text-slate-600'
+              }`}
           >
             {newOrders.length}
           </span>
@@ -374,20 +372,18 @@ export const OrdersManagement: React.FC = () => {
         {/* TAB 2: ACTIVE ORDERS */}
         <button
           onClick={() => setActiveTab('active')}
-          className={`flex-1 min-w-[140px] flex items-center justify-center gap-2.5 py-3 px-4 rounded-xl text-xs sm:text-sm font-extrabold transition shadow-sm ${
-            activeTab === 'active'
+          className={`flex-1 min-w-[140px] flex items-center justify-center gap-2.5 py-3 px-4 rounded-xl text-xs sm:text-sm font-extrabold transition shadow-sm ${activeTab === 'active'
               ? 'bg-emerald-600 text-white shadow-md ring-2 ring-emerald-300'
               : 'bg-white/70 hover:bg-white text-slate-700'
-          }`}
+            }`}
         >
           <span className="flex items-center gap-1.5">
             <Clock className="w-4 h-4" />
             <span>2. ACTIVE ORDERS</span>
           </span>
           <span
-            className={`px-2 py-0.5 rounded-full text-[11px] font-black ${
-              activeTab === 'active' ? 'bg-white text-emerald-800' : 'bg-slate-200 text-slate-600'
-            }`}
+            className={`px-2 py-0.5 rounded-full text-[11px] font-black ${activeTab === 'active' ? 'bg-white text-emerald-800' : 'bg-slate-200 text-slate-600'
+              }`}
           >
             {activeOrders.length}
           </span>
@@ -396,20 +392,18 @@ export const OrdersManagement: React.FC = () => {
         {/* TAB 3: COMPLETED ORDERS */}
         <button
           onClick={() => setActiveTab('completed')}
-          className={`flex-1 min-w-[140px] flex items-center justify-center gap-2.5 py-3 px-4 rounded-xl text-xs sm:text-sm font-extrabold transition shadow-sm ${
-            activeTab === 'completed'
+          className={`flex-1 min-w-[140px] flex items-center justify-center gap-2.5 py-3 px-4 rounded-xl text-xs sm:text-sm font-extrabold transition shadow-sm ${activeTab === 'completed'
               ? 'bg-slate-900 text-white shadow-md ring-2 ring-slate-400'
               : 'bg-white/70 hover:bg-white text-slate-700'
-          }`}
+            }`}
         >
           <span className="flex items-center gap-1.5">
             <CheckCircle2 className="w-4 h-4 text-emerald-400" />
             <span>3. COMPLETED ORDERS ARCHIVE</span>
           </span>
           <span
-            className={`px-2 py-0.5 rounded-full text-[11px] font-black ${
-              activeTab === 'completed' ? 'bg-slate-800 text-slate-200' : 'bg-slate-200 text-slate-600'
-            }`}
+            className={`px-2 py-0.5 rounded-full text-[11px] font-black ${activeTab === 'completed' ? 'bg-slate-800 text-slate-200' : 'bg-slate-200 text-slate-600'
+              }`}
           >
             {completedOrders.length}
           </span>
@@ -447,11 +441,10 @@ export const OrdersManagement: React.FC = () => {
                 <div
                   key={order.id}
                   onClick={() => setFocusedOrderId(order.id)}
-                  className={`bg-white rounded-3xl p-6 border-2 shadow-md transition space-y-4 ${
-                    focusedOrderId === order.id
+                  className={`bg-white rounded-3xl p-6 border-2 shadow-md transition space-y-4 ${focusedOrderId === order.id
                       ? 'border-emerald-500 ring-4 ring-emerald-100'
                       : 'border-amber-400 ring-4 ring-amber-100'
-                  }`}
+                    }`}
                 >
                   {/* Order Top Banner */}
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-100">
@@ -599,28 +592,26 @@ export const OrdersManagement: React.FC = () => {
                   <div
                     key={order.id}
                     onClick={() => setFocusedOrderId(order.id)}
-                    className={`bg-white rounded-3xl p-6 border shadow-sm hover:shadow-md transition space-y-5 ${
-                      focusedOrderId === order.id
+                    className={`bg-white rounded-3xl p-6 border shadow-sm hover:shadow-md transition space-y-5 ${focusedOrderId === order.id
                         ? 'border-emerald-500 ring-2 ring-emerald-200'
                         : 'border-slate-200'
-                    }`}
+                      }`}
                   >
                     {/* Header Row */}
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
                       <div className="flex items-center gap-3">
                         <span className="font-black text-slate-900 text-lg">#{order.orderNumber}</span>
                         <span
-                          className={`px-3 py-1 rounded-full text-xs font-extrabold uppercase ${
-                            isPreparing
+                          className={`px-3 py-1 rounded-full text-xs font-extrabold uppercase ${isPreparing
                               ? 'bg-blue-100 text-blue-800'
                               : isReady
-                              ? 'bg-teal-100 text-teal-800'
-                              : isPartnerAssigned
-                              ? 'bg-purple-100 text-purple-800'
-                              : isOutForDelivery
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : 'bg-slate-100 text-slate-800'
-                          }`}
+                                ? 'bg-teal-100 text-teal-800'
+                                : isPartnerAssigned
+                                  ? 'bg-purple-100 text-purple-800'
+                                  : isOutForDelivery
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : 'bg-slate-100 text-slate-800'
+                            }`}
                         >
                           ● {order.status.replace(/_/g, ' ')}
                         </span>
@@ -647,9 +638,8 @@ export const OrdersManagement: React.FC = () => {
                             </span>
                             {isPreparing && (
                               <span
-                                className={`text-xs font-black px-2 py-0.5 rounded-lg ${
-                                  isTimerOverdue ? 'bg-red-500 text-white animate-pulse' : 'bg-blue-600 text-white'
-                                }`}
+                                className={`text-xs font-black px-2 py-0.5 rounded-lg ${isTimerOverdue ? 'bg-red-500 text-white animate-pulse' : 'bg-blue-600 text-white'
+                                  }`}
                               >
                                 {isTimerOverdue ? 'Time Up!' : timerFormatted}
                               </span>
@@ -659,8 +649,8 @@ export const OrdersManagement: React.FC = () => {
                             {isPreparing
                               ? `Packing in progress (Deadline: ${order.prepDurationMinutes || 5} mins)`
                               : isReady || isPartnerAssigned || isOutForDelivery
-                              ? 'Packing completed & ready ✅'
-                              : 'Accepted. Select packing duration to start.'}
+                                ? 'Packing completed & ready ✅'
+                                : 'Accepted. Select packing duration to start.'}
                           </p>
                         </div>
 
@@ -720,8 +710,8 @@ export const OrdersManagement: React.FC = () => {
                             {assignedPartner
                               ? `Partner: ${assignedPartner.partnerName} (${assignedPartner.status.toUpperCase()})`
                               : isReady
-                              ? 'Order packed. Assign an available delivery partner.'
-                              : 'Will be assigned once items are packed.'}
+                                ? 'Order packed. Assign an available delivery partner.'
+                                : 'Will be assigned once items are packed.'}
                           </p>
                         </div>
 
@@ -878,41 +868,36 @@ export const OrdersManagement: React.FC = () => {
             <div className="flex flex-wrap items-center gap-1.5 self-start sm:self-auto text-xs">
               <button
                 onClick={() => setDateFilter('today')}
-                className={`px-3 py-1.5 rounded-lg font-bold transition ${
-                  dateFilter === 'today' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
-                }`}
+                className={`px-3 py-1.5 rounded-lg font-bold transition ${dateFilter === 'today' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
+                  }`}
               >
                 Today
               </button>
               <button
                 onClick={() => setDateFilter('yesterday')}
-                className={`px-3 py-1.5 rounded-lg font-bold transition ${
-                  dateFilter === 'yesterday' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
-                }`}
+                className={`px-3 py-1.5 rounded-lg font-bold transition ${dateFilter === 'yesterday' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
+                  }`}
               >
                 Yesterday
               </button>
               <button
                 onClick={() => setDateFilter('week')}
-                className={`px-3 py-1.5 rounded-lg font-bold transition ${
-                  dateFilter === 'week' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
-                }`}
+                className={`px-3 py-1.5 rounded-lg font-bold transition ${dateFilter === 'week' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
+                  }`}
               >
                 This Week
               </button>
               <button
                 onClick={() => setDateFilter('month')}
-                className={`px-3 py-1.5 rounded-lg font-bold transition ${
-                  dateFilter === 'month' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
-                }`}
+                className={`px-3 py-1.5 rounded-lg font-bold transition ${dateFilter === 'month' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
+                  }`}
               >
                 This Month
               </button>
               <button
                 onClick={() => setDateFilter('all')}
-                className={`px-3 py-1.5 rounded-lg font-bold transition ${
-                  dateFilter === 'all' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
-                }`}
+                className={`px-3 py-1.5 rounded-lg font-bold transition ${dateFilter === 'all' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
+                  }`}
               >
                 All Orders
               </button>
@@ -1084,11 +1069,10 @@ export const OrdersManagement: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setCompletionPaymentMethod('upi')}
-                  className={`p-3 rounded-2xl border-2 text-xs font-extrabold transition flex items-center justify-center gap-2 ${
-                    completionPaymentMethod === 'upi'
+                  className={`p-3 rounded-2xl border-2 text-xs font-extrabold transition flex items-center justify-center gap-2 ${completionPaymentMethod === 'upi'
                       ? 'border-emerald-500 bg-emerald-50 text-emerald-950'
                       : 'border-slate-200 bg-white text-slate-700'
-                  }`}
+                    }`}
                 >
                   <QrCode className="w-4 h-4 text-emerald-600" />
                   <span>UPI / QR Received</span>
@@ -1097,11 +1081,10 @@ export const OrdersManagement: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setCompletionPaymentMethod('cash')}
-                  className={`p-3 rounded-2xl border-2 text-xs font-extrabold transition flex items-center justify-center gap-2 ${
-                    completionPaymentMethod === 'cash'
+                  className={`p-3 rounded-2xl border-2 text-xs font-extrabold transition flex items-center justify-center gap-2 ${completionPaymentMethod === 'cash'
                       ? 'border-emerald-500 bg-emerald-50 text-emerald-950'
                       : 'border-slate-200 bg-white text-slate-700'
-                  }`}
+                    }`}
                 >
                   <DollarSign className="w-4 h-4 text-emerald-600" />
                   <span>Cash Collected</span>

@@ -203,7 +203,7 @@ export interface Order {
   estimatedTime: string;
   notes?: string;
   statusNotes?: string;
-  
+
   // Workflow & Countdown Timer Fields
   packagingTimeMinutes?: number;
   prepDurationMinutes?: number;
