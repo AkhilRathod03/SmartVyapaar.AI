@@ -30,6 +30,9 @@ export const CustomerKhataPage: React.FC = () => {
   const { language, t } = useLanguage();
   const [searchParams] = useSearchParams();
   const customerParam = searchParams.get('customer');
+  const txnParam = searchParams.get('txn');
+  const dueParam = searchParams.get('due');
+  const refParam = searchParams.get('ref');
 
   const [customers, setCustomers] = useState<Customer[]>(() => storage.getCustomers());
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>(
@@ -184,6 +187,37 @@ export const CustomerKhataPage: React.FC = () => {
             </select>
           </div>
         </div>
+
+        {/* Scanned Unique Khata QR Reference Banner */}
+        {(refParam || txnParam) && activeCustomer && (
+          <div className="p-4 bg-purple-50 border-2 border-purple-400 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-purple-950 shadow-sm">
+            <div className="flex items-start gap-3">
+              <QrCode className="w-5 h-5 text-purple-700 shrink-0 mt-0.5" />
+              <div>
+                <div className="font-black text-sm text-purple-900">
+                  Verified Khata QR Bill {refParam ? `• ${refParam}` : ''}
+                </div>
+                <p className="text-purple-800 mt-0.5">
+                  Account: <strong>{activeCustomer.name}</strong>
+                  {dueParam ? ` • Bill Due: ₹${dueParam}` : ''} • Total Outstanding: ₹
+                  {totalOutstanding.toLocaleString('en-IN')}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                handleOpenPayment(
+                  primaryShop,
+                  dueParam ? Math.max(1, Number(dueParam) || totalOutstanding) : totalOutstanding
+                )
+              }
+              className="px-4 py-2 rounded-xl bg-purple-700 hover:bg-purple-800 text-white font-black text-xs transition shrink-0"
+            >
+              Settle Scanned Khata Due →
+            </button>
+          </div>
+        )}
 
         {/* Payment Success Alert */}
         {paymentSuccessMsg && (

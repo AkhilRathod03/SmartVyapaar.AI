@@ -1,6 +1,7 @@
 import { storage } from './storageService';
 import { pdfService } from './pdfService';
 import { aiService } from './aiService';
+import { conversationalBilling } from './conversationalBillingService';
 import { Customer, InventoryItem, Order, Shop, Transaction, Expense } from '../types';
 
 export interface ManaAIMessage {
@@ -393,6 +394,47 @@ class ManaAIService {
           if (liveRes) return liveRes;
         } catch (err) {
           console.warn('Gemini API call failed, falling back to Mana-AI Smart Brain:', err);
+        }
+      }
+
+      // If not strictly requesting a PDF card and no browser key is stored, try secure server-side Gemini Copilot
+      if (!lower.includes('pdf') && !lower.includes('statement') && !lower.includes('డౌన్‌లోడ్')) {
+        const lowStock = inventory.filter((i) => i.quantity <= i.minStockLevel);
+        const contextSummary = [
+          `Shop: ${shop.name} (${shop.locality})`,
+          `Total Inventory Items: ${inventory.length}, Low Stock Alerts: ${lowStock.length} (${lowStock
+            .slice(0, 8)
+            .map((i) => `${i.productName}: ${i.quantity} ${i.unit}`)
+            .join(', ')})`,
+          `Outstanding Khata Total: Rs.${customers.reduce((s, c) => s + c.khataBalance, 0)} across ${
+            customers.filter((c) => c.khataBalance > 0).length
+          } customers`,
+          `Top Khata Debtors: ${customers
+            .filter((c) => c.khataBalance > 0)
+            .slice(0, 5)
+            .map((c) => `${c.name}: Rs.${c.khataBalance}`)
+            .join(', ')}`,
+          `Today Recorded Transactions: ${transactions.length} totaling Rs.${transactions.reduce(
+            (s, t) => s + t.amount,
+            0
+          )}, Expenses: Rs.${expenses.reduce((s, e) => s + e.amount, 0)}`,
+          `Active Orders: ${orders.filter((o) => o.status !== 'completed' && o.status !== 'rejected').length}`,
+        ].join('\n');
+
+        const cloudCopilot = await conversationalBilling.queryCopilotCloud({
+          question: text,
+          shopId: shop.id,
+          shopName: shop.name,
+          language: preferredLang || 'en',
+          contextSummary,
+        });
+        if (cloudCopilot?.usedGemini && cloudCopilot.answer) {
+          return {
+            id: `mana-cloud-${Date.now()}`,
+            sender: 'assistant',
+            text: cloudCopilot.answer,
+            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          };
         }
       }
 

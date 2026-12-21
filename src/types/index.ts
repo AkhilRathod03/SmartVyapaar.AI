@@ -220,6 +220,7 @@ export interface Order {
   paymentMethod?: 'cash' | 'upi' | 'qr' | 'online';
   paymentStatus?: 'pending' | 'payment_initiated' | 'paid' | 'completed' | 'failed' | 'refunded';
   paymentVerified?: boolean;
+  paymentUtr?: string;
   paidAmount?: number;
 
   // Unified AI Source & Billing Audit

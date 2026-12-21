@@ -26,6 +26,7 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import { storage } from '../../services/storageService';
 import { pdfService } from '../../services/pdfService';
 import { unifiedVoiceEngine } from '../../services/unifiedVoiceEngine';
+import { conversationalBilling } from '../../services/conversationalBillingService';
 import { useLanguage } from '../../context/LanguageContext';
 import {
   ConversationSegment,
@@ -689,6 +690,82 @@ export const AIReceptionistWidget: React.FC = () => {
       selectedShopExplicitly: selectedShopExplicitRef.current,
     });
 
+    // When local regex NLU cannot resolve complex/mixed Hindi-Telugu-English conversational phrasing
+    // (or finds no products/shop availability match), seamlessly enhance with Live Gemini NLU Edge Function
+    const shouldTryCloudGemini =
+      (res.actionHint === 'clarification_needed' ||
+        (res.actionHint === 'qa_response' && !res.availableShopResults?.length)) &&
+      cleaned.length >= 3;
+
+    if (shouldTryCloudGemini) {
+      const currentDraftSnapshot = draftRef.current;
+      const currentShopObj =
+        shops.find((s) => s.id === currentDraftSnapshot.shopId) || selectedShop;
+      conversationalBilling
+        .interpretBillingTurn({
+          spokenText: cleaned,
+          shopId: currentShopObj.id,
+          shopName: currentShopObj.name,
+          mode: currentDraftSnapshot.mode,
+          language,
+          inventory: storage.getInventory(currentShopObj.id),
+          draftItems: currentDraftSnapshot.items.map((it) => ({
+            productName: it.productName,
+            quantity: it.quantity,
+            unit: it.unit,
+            unitPrice: it.unitPrice,
+          })),
+          customerNames: storage.getCustomers().map((c) => c.name),
+        })
+        .then((aiRes) => {
+          if (!aiRes || !aiRes.usedGemini || aiRes.intent === 'unknown') return;
+          const upgraded = unifiedVoiceEngine.applyCloudBillingResult({
+            aiResult: aiRes,
+            draft: draftRef.current,
+            language: languageRef.current,
+          });
+          if (!upgraded) return;
+
+          setDraft(upgraded.draft);
+          if (upgraded.actionHint === 'items_updated') {
+            syncDraftToShopBasket(upgraded.draft);
+            setSessionStatus('draft_ready');
+          } else if (upgraded.actionHint === 'awaiting_confirmation') {
+            setBillAccepted(true);
+            setSessionStatus('waiting_confirmation');
+          } else if (upgraded.actionHint === 'partial_spot_payment') {
+            const nextPreset = upgraded.cashTendered ?? upgraded.spokenPaidAmount;
+            if (nextPreset !== undefined) setSpokenPaidPreset(nextPreset);
+            setBillAccepted(true);
+            setSessionStatus('waiting_confirmation');
+          }
+
+          const cloudReply =
+            languageRef.current === 'te'
+              ? upgraded.replyTe
+              : languageRef.current === 'hi'
+              ? upgraded.replyHi
+              : upgraded.replyEn;
+          if (modeRef.current === 'mode_b' && cloudReply) {
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: `bot-gemini-${Date.now()}`,
+                sender: 'bot',
+                text: cloudReply,
+                time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+              },
+            ]);
+          }
+          if (fromVoice && cloudReply) {
+            speakAI(upgraded.ttsText || cloudReply, undefined, upgraded.langCode);
+          }
+        })
+        .catch(() => {
+          // Local response already handled safely
+        });
+    }
+
     // Update shop if explicitly named by user
     if (res.detectedShop) {
       setSelectedShopId(res.detectedShop.id);
@@ -883,7 +960,8 @@ export const AIReceptionistWidget: React.FC = () => {
   const handleFinalizeSpotQRBill = async (
     paidNowAmount: number,
     cashTendered?: number,
-    overrideDraft?: UnifiedDraftBill
+    overrideDraft?: UnifiedDraftBill,
+    verification?: { utrNumber?: string; paymentVerified?: boolean; paymentReference?: string }
   ) => {
     const activeDraft = overrideDraft || draft;
     if (activeDraft.items.length === 0 || isSubmitting) return;
@@ -899,6 +977,9 @@ export const AIReceptionistWidget: React.FC = () => {
       cashTendered,
       paymentMethod: activeDraft.paymentMethod || 'upi',
       idempotencyKey,
+      paymentVerified: verification?.paymentVerified,
+      utrNumber: verification?.utrNumber,
+      paymentReference: verification?.paymentReference,
     });
 
     setConfirmedResult({
@@ -1511,7 +1592,9 @@ export const AIReceptionistWidget: React.FC = () => {
                     total: Math.max(0, d.subtotal - disc + d.tax),
                   }))
                 }
-                onFinalizeSpotQRBill={handleFinalizeSpotQRBill}
+                onFinalizeSpotQRBill={(paid, tendered, verification) =>
+                  handleFinalizeSpotQRBill(paid, tendered, undefined, verification)
+                }
                 onCancelOrder={handleClearConversation}
                 isSubmitting={isSubmitting}
                 confirmedResult={confirmedResult}
@@ -1741,7 +1824,9 @@ export const AIReceptionistWidget: React.FC = () => {
                 onChangeAddress={(addr) => setDraft((d) => ({ ...d, deliveryAddress: addr }))}
                 onChangeInstructions={(inst) => setDraft((d) => ({ ...d, deliveryInstructions: inst }))}
                 onChangePaymentMethod={(pm) => setDraft((d) => ({ ...d, paymentMethod: pm }))}
-                onFinalizeSpotQRBill={handleFinalizeSpotQRBill}
+                onFinalizeSpotQRBill={(paid, tendered, verification) =>
+                  handleFinalizeSpotQRBill(paid, tendered, undefined, verification)
+                }
                 onConfirmHomeOrder={handleConfirmUnifiedOrder}
                 onCancelOrder={handleClearConversation}
                 isSubmitting={isSubmitting}

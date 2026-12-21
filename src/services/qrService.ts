@@ -95,6 +95,26 @@ class QRService {
   }
 
   /**
+   * Verifiable Smart Bill QR Code with unique traceable payment reference
+   */
+  public async generateVerifiedBillQR(params: {
+    shopName: string;
+    phone: string;
+    amount: number;
+    billNumber: string;
+  }): Promise<{ dataUrl: string; upiUrl: string; paymentReference: string }> {
+    const paymentReference = `IMPX-${params.billNumber}-${Date.now().toString().slice(-4)}`;
+    const cleanPhone = params.phone.replace(/[^0-9]/g, '');
+    const upiUrl = `upi://pay?pa=${cleanPhone}@upi&pn=${encodeURIComponent(
+      params.shopName
+    )}&am=${params.amount}&cu=INR&tr=${encodeURIComponent(paymentReference)}&tn=Bill%20${encodeURIComponent(
+      params.billNumber
+    )}`;
+    const dataUrl = await this.generateDataURL(upiUrl);
+    return { dataUrl, upiUrl, paymentReference };
+  }
+
+  /**
    * Unique Remaining Khata Balance QR Code URL
    * Generated whenever a customer makes a partial payment and remaining due moves to Khata
    */
