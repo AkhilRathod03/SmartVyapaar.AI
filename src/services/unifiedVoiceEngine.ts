@@ -1,4 +1,5 @@
 import { aiService } from './aiService';
+import { BillingTurnAIResult } from './conversationalBillingService';
 import { storage } from './storageService';
 import { voiceBiometrics } from './voiceBiometricsService';
 import {
@@ -1120,6 +1121,145 @@ class UnifiedVoiceEngine {
       replyTe: qa.answer,
       replyHi: qa.answer,
       ttsText: qa.answer,
+    };
+  }
+
+  /**
+   * Merges live Gemini Edge Function NLU interpretation onto the existing UnifiedDraftBill
+   * without disturbing offline regex fallbacks or live stock constraints.
+   */
+  public applyCloudBillingResult(params: {
+    aiResult: BillingTurnAIResult;
+    draft: UnifiedDraftBill;
+    language: 'en' | 'te' | 'hi';
+  }): UnifiedProcessResult | null {
+    const { aiResult, language } = params;
+    if (!aiResult || !aiResult.usedGemini) return null;
+
+    const shops = storage.getShops();
+    const activeShop = shops.find((s) => s.id === params.draft.shopId) || shops[0];
+    const inventory = storage.getInventory(activeShop.id);
+    const invById = new Map(inventory.map((i) => [i.id, i]));
+    const draft: UnifiedDraftBill = {
+      ...params.draft,
+      items: params.draft.items.map((it) => ({ ...it })),
+      missingItems: [...params.draft.missingItems],
+    };
+
+    const langCode: 'en-IN' | 'te-IN' | 'hi-IN' =
+      language === 'te' ? 'te-IN' : language === 'hi' ? 'hi-IN' : 'en-IN';
+
+    if (aiResult.customerName) {
+      const cust = storage
+        .getCustomers()
+        .find((c) => c.name.toLowerCase().includes(aiResult.customerName!.toLowerCase()));
+      if (cust) {
+        draft.customerId = cust.id;
+        draft.customerName = cust.name;
+        draft.customerPhone = cust.phone;
+      } else {
+        draft.customerName = aiResult.customerName;
+      }
+    }
+
+    if (aiResult.orderType) {
+      draft.orderType = draft.mode === 'mode_a' ? 'pickup' : aiResult.orderType;
+    }
+    if (aiResult.paymentMethod) {
+      draft.paymentMethod = aiResult.paymentMethod;
+    }
+
+    // Apply item removals
+    if (aiResult.itemsToRemove.length > 0) {
+      draft.items = draft.items.filter(
+        (existing) =>
+          !aiResult.itemsToRemove.some((rem) =>
+            existing.productName.toLowerCase().includes(rem.toLowerCase())
+          )
+      );
+    }
+
+    // Apply item additions strictly matched to live shop inventory
+    let itemsModified = aiResult.itemsToRemove.length > 0;
+    const warnings: string[] = [];
+    for (const add of aiResult.itemsToAdd) {
+      const inv = invById.get(add.productId);
+      if (!inv || inv.quantity <= 0) {
+        warnings.push(`${add.productName} is out of stock at ${activeShop.name}`);
+        continue;
+      }
+      const existingIdx = draft.items.findIndex((i) => i.productId === inv.id);
+      const currentQty = existingIdx >= 0 ? draft.items[existingIdx].quantity : 0;
+      const desiredQty = currentQty + Math.max(1, add.quantity);
+      const finalQty = Math.min(desiredQty, inv.quantity);
+      const itemObj: UnifiedDraftItem = {
+        productId: inv.id,
+        productName: inv.productName,
+        brand: extractBrand(inv.productName),
+        quantity: finalQty,
+        unit: inv.unit,
+        unitPrice: inv.price,
+        totalPrice: inv.price * finalQty,
+        availableStock: inv.quantity,
+        isAvailable: true,
+      };
+      if (existingIdx >= 0) {
+        draft.items[existingIdx] = itemObj;
+      } else {
+        draft.items.push(itemObj);
+      }
+      itemsModified = true;
+    }
+
+    if (warnings.length > 0) {
+      draft.missingItems = warnings;
+    }
+
+    const next = recalcDraft(draft, shops);
+
+    let actionHint: UnifiedProcessResult['actionHint'] = 'qa_response';
+    if (aiResult.intent === 'direct_book_with_qr' && next.items.length > 0) {
+      actionHint = 'direct_book_with_qr';
+    } else if (aiResult.intent === 'confirm_order' && next.items.length > 0) {
+      actionHint = next.mode === 'mode_b' ? 'place_home_order_now' : 'awaiting_confirmation';
+    } else if (
+      (aiResult.intent === 'partial_payment' ||
+        aiResult.intent === 'khata_request' ||
+        aiResult.spokenPaidAmount !== undefined ||
+        aiResult.cashTendered !== undefined) &&
+      next.items.length > 0
+    ) {
+      actionHint = 'partial_spot_payment';
+    } else if (aiResult.intent === 'accept_bill' && next.items.length > 0) {
+      actionHint = 'awaiting_confirmation';
+    } else if (itemsModified || next.items.length > 0) {
+      actionHint = 'items_updated';
+    }
+
+    const fallbackEn =
+      next.items.length > 0
+        ? `Updated bill at ${activeShop.name}: ${next.items
+            .map((i) => `${i.quantity} ${i.unit} ${i.productName}`)
+            .join(', ')}. Total ₹${next.total}.`
+        : aiResult.replyEn;
+
+    return {
+      draft: next,
+      actionHint,
+      spokenPaidAmount: aiResult.spokenPaidAmount,
+      cashTendered: aiResult.cashTendered,
+      paymentMethodHint: aiResult.paymentMethod,
+      finalizeWithKhataQr: aiResult.intent === 'khata_request',
+      langCode,
+      replyEn: aiResult.replyEn || fallbackEn,
+      replyTe: aiResult.replyTe || aiResult.replyEn || fallbackEn,
+      replyHi: aiResult.replyHi || aiResult.replyEn || fallbackEn,
+      ttsText:
+        language === 'te'
+          ? aiResult.replyTe || fallbackEn
+          : language === 'hi'
+          ? aiResult.replyHi || fallbackEn
+          : aiResult.replyEn || fallbackEn,
     };
   }
 }

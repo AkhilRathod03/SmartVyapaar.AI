@@ -25,6 +25,7 @@ import {
   INITIAL_DELIVERY_PARTNERS,
 } from '../data/mockData';
 import { qrService } from './qrService';
+import { conversationalBilling } from './conversationalBillingService';
 
 const STORAGE_KEYS = {
   SHOPS: 'vyaparai_shops_v1',
@@ -1107,6 +1108,20 @@ class StorageService {
       notes: notes || `Direct settlement received via ${paymentMethod.toUpperCase()}`,
     });
 
+    void conversationalBilling.syncQrVerificationAndKhata({
+      shopId,
+      customerId,
+      customerName,
+      paymentReference: receiptNumber,
+      paymentMethod: paymentMethod === 'bank_transfer' ? 'online' : paymentMethod,
+      totalBill: amount,
+      paidAmount: amount,
+      remainingKhata: remainingBalance,
+      verified: true,
+      khataTxn: newTx,
+      khataQrReference: receiptNumber,
+    });
+
     return newTx;
   }
 
@@ -1678,6 +1693,7 @@ class StorageService {
     this.recordIdempotencyKey(idempotencyKey);
 
     this.notify();
+
     return { order: completedOrder, invoice };
   }
 
@@ -1694,6 +1710,9 @@ class StorageService {
     existingOrderId?: string;
     paymentMethod: 'cash' | 'upi' | 'qr' | 'online';
     idempotencyKey?: string;
+    paymentVerified?: boolean;
+    utrNumber?: string;
+    paymentReference?: string;
   }): Promise<{
     order: Order;
     invoice: InvoiceRecord;
@@ -1706,7 +1725,17 @@ class StorageService {
     cashChange: number;
     remainingKhataBalance: number;
   }> {
-    const { draft, paidNowAmount, cashTendered, existingOrderId, paymentMethod, idempotencyKey } = params;
+    const {
+      draft,
+      paidNowAmount,
+      cashTendered,
+      existingOrderId,
+      paymentMethod,
+      idempotencyKey,
+      paymentVerified,
+      utrNumber,
+      paymentReference: incomingPaymentRef,
+    } = params;
 
     if (idempotencyKey && this.isIdempotencyKeyProcessed(idempotencyKey)) {
       const existingOrder = this.getOrders().find((o) => o.idempotencyKey === idempotencyKey);
@@ -1746,13 +1775,15 @@ class StorageService {
 
     // Generate Scannable Order Bill QR (scans open /order-status/:orderId with full payment & khata breakdown)
     const { dataUrl: orderQrDataUrl } = await qrService.generateOrderQR(orderId);
-    // Generate Spot UPI Pay QR for the paid amount (or total if full)
-    const { dataUrl: spotPayQrDataUrl } = await qrService.generateBillPaymentQR({
-      shopName: shop.name,
-      phone: shop.phone,
-      amount: paidAmount > 0 ? paidAmount : total,
-      billNumber: invoiceNumber,
-    });
+    // Generate Spot UPI Pay QR for the paid amount (or total if full) with verifiable reference
+    const { dataUrl: spotPayQrDataUrl, paymentReference: generatedPayRef } =
+      await qrService.generateVerifiedBillQR({
+        shopName: shop.name,
+        phone: shop.phone,
+        amount: paidAmount > 0 ? paidAmount : total,
+        billNumber: invoiceNumber,
+      });
+    const effectivePaymentRef = incomingPaymentRef || generatedPayRef;
 
     let khataTxn: KhataTransaction | undefined;
     let khataQrDataUrl: string | undefined;
@@ -1871,13 +1902,14 @@ class StorageService {
       orderSource: 'IMPULX AI Voice/Text',
       paymentMethod,
       paymentStatus: remainingKhataBalance === 0 ? 'completed' : 'pending',
-      paymentVerified: remainingKhataBalance === 0,
+      paymentVerified: paymentVerified ?? remainingKhataBalance === 0,
+      paymentUtr: utrNumber || undefined,
       paidAmount,
       remainingKhataBalance,
       khataTransactionId: khataTxn?.id,
       khataQrReference,
       khataQrDataUrl,
-      qrReference: `IMPULX-${invoiceNumber}`,
+      qrReference: effectivePaymentRef,
       qrCodeDataUrl: orderQrDataUrl,
       idempotencyKey,
       statusHistory: [
@@ -2001,6 +2033,25 @@ class StorageService {
     );
 
     this.notify();
+
+    void conversationalBilling.syncQrVerificationAndKhata({
+      shopId: shop.id,
+      orderId,
+      orderNumber,
+      customerId: khataTxn?.customerId || draft.customerId,
+      customerName: completedOrder.customerName,
+      paymentReference: effectivePaymentRef,
+      utrNumber,
+      paymentMethod,
+      totalBill: total,
+      paidAmount,
+      cashChange,
+      remainingKhata: remainingKhataBalance,
+      verified: paymentVerified ?? remainingKhataBalance === 0,
+      khataTxn,
+      khataQrReference,
+    });
+
     return {
       order: completedOrder,
       invoice,
@@ -2180,6 +2231,7 @@ class StorageService {
     );
 
     this.notify();
+
     return { order: newOrder, invoice, orderQrDataUrl, spotPayQrDataUrl };
   }
 

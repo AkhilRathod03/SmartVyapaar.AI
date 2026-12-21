@@ -539,3 +539,215 @@ export async function createOrderFromReceptionistCall(params: {
 
   return createdOrder;
 }
+
+export async function interpretBillingTurnWithGemini(params: {
+  spokenText: string;
+  shopName: string;
+  mode: "mode_a" | "mode_b";
+  language: string;
+  inventory: InventoryRow[];
+  draftItems: Array<{ productName: string; quantity: number; unit: string; unitPrice: number }>;
+  customerNames?: string[];
+}): Promise<{
+  ok: boolean;
+  usedGemini: boolean;
+  intent:
+    | "add_items"
+    | "remove_items"
+    | "accept_bill"
+    | "partial_payment"
+    | "confirm_order"
+    | "direct_book_with_qr"
+    | "khata_request"
+    | "qa_response"
+    | "unknown";
+  itemsToAdd: Array<{ productId: string; productName: string; quantity: number }>;
+  itemsToRemove: string[];
+  customerName?: string;
+  spokenPaidAmount?: number;
+  cashTendered?: number;
+  paymentMethod?: "cash" | "upi";
+  orderType?: "delivery" | "pickup";
+  replyEn: string;
+  replyTe: string;
+  replyHi: string;
+}> {
+  const { spokenText, shopName, mode, language, inventory, draftItems, customerNames = [] } = params;
+  const geminiKey = Deno.env.get("GEMINI_API_KEY");
+  if (!geminiKey) {
+    return {
+      ok: true,
+      usedGemini: false,
+      intent: "unknown",
+      itemsToAdd: [],
+      itemsToRemove: [],
+      replyEn: "",
+      replyTe: "",
+      replyHi: "",
+    };
+  }
+
+  try {
+    const catalog = inventory
+      .slice(0, 60)
+      .map(
+        (i) =>
+          `id=${i.id} | name=${i.product_name} | price=Rs.${i.price}/${i.unit} | stock=${i.quantity}`
+      )
+      .join("\n");
+
+    const draftText =
+      draftItems.length > 0
+        ? draftItems.map((d) => `${d.quantity} ${d.unit} ${d.productName}`).join(", ")
+        : "Empty";
+
+    const prompt = `You are IMPULX AI, a real-time conversational billing & local commerce assistant for "${shopName}".
+Mode: ${mode === "mode_a" ? "Shopkeeper Live Counter Billing" : "Customer Smart Ordering"}
+UI Language: ${language} (understand English, Hindi/Hinglish, and Telugu/Tenglish seamlessly!)
+
+Shop Live Inventory:
+${catalog}
+
+Known Khata Customers: ${customerNames.slice(0, 20).join(", ") || "None listed"}
+Current Draft Bill: ${draftText}
+
+Task:
+Interpret the user's utterance accurately.
+- Match ONLY existing products from Shop Live Inventory above using exact productId.
+- Understand Hindi ("do kilo chawal", "ek tel packet", "baki khata mein likh do", "100 rupaye cash") and Telugu ("rendu kg biyyam", "oka noone packet", "migilina dabbu khata lo veyyi") as well as English.
+- If user says they paid an amount or gave cash (e.g., "paid 100 remaining in khata", "gave 500 note"), extract spokenPaidAmount / cashTendered and paymentMethod.
+- If user is asking about product price/availability or shop info, set intent="qa_response" and give helpful localized replies referencing actual stock & prices.
+
+Return strictly JSON:
+{
+  "intent": "add_items" | "remove_items" | "accept_bill" | "partial_payment" | "confirm_order" | "direct_book_with_qr" | "khata_request" | "qa_response" | "unknown",
+  "itemsToAdd": [{"productId": string, "productName": string, "quantity": number}],
+  "itemsToRemove": [string],
+  "customerName": string | null,
+  "spokenPaidAmount": number | null,
+  "cashTendered": number | null,
+  "paymentMethod": "cash" | "upi" | null,
+  "orderType": "delivery" | "pickup" | null,
+  "replyEn": string,
+  "replyTe": string,
+  "replyHi": string
+}
+
+User utterance: "${spokenText}"`;
+
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${geminiKey}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ role: "user", parts: [{ text: prompt }] }],
+          generationConfig: {
+            responseMimeType: "application/json",
+            temperature: 0.15,
+          },
+        }),
+      }
+    );
+
+    if (!res.ok) {
+      throw new Error(`Gemini HTTP ${res.status}`);
+    }
+
+    const data = await res.json();
+    const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (!raw) throw new Error("Empty Gemini response");
+
+    const parsed = JSON.parse(raw);
+    const invById = new Map(inventory.map((i) => [i.id, i]));
+    const itemsToAdd: Array<{ productId: string; productName: string; quantity: number }> = [];
+
+    for (const item of Array.isArray(parsed.itemsToAdd) ? parsed.itemsToAdd : []) {
+      const matched = invById.get(String(item.productId || ""));
+      if (!matched) continue;
+      itemsToAdd.push({
+        productId: matched.id,
+        productName: matched.product_name,
+        quantity: Math.max(1, Math.round(Number(item.quantity) || 1)),
+      });
+    }
+
+    return {
+      ok: true,
+      usedGemini: true,
+      intent: parsed.intent || (itemsToAdd.length > 0 ? "add_items" : "unknown"),
+      itemsToAdd,
+      itemsToRemove: Array.isArray(parsed.itemsToRemove) ? parsed.itemsToRemove.map(String) : [],
+      customerName: parsed.customerName || undefined,
+      spokenPaidAmount:
+        typeof parsed.spokenPaidAmount === "number" ? parsed.spokenPaidAmount : undefined,
+      cashTendered: typeof parsed.cashTendered === "number" ? parsed.cashTendered : undefined,
+      paymentMethod:
+        parsed.paymentMethod === "cash" || parsed.paymentMethod === "upi"
+          ? parsed.paymentMethod
+          : undefined,
+      orderType:
+        parsed.orderType === "pickup" || parsed.orderType === "delivery"
+          ? parsed.orderType
+          : undefined,
+      replyEn: String(parsed.replyEn || ""),
+      replyTe: String(parsed.replyTe || parsed.replyEn || ""),
+      replyHi: String(parsed.replyHi || parsed.replyEn || ""),
+    };
+  } catch (err) {
+    console.warn("interpretBillingTurnWithGemini failed:", err);
+    return {
+      ok: true,
+      usedGemini: false,
+      intent: "unknown",
+      itemsToAdd: [],
+      itemsToRemove: [],
+      replyEn: "",
+      replyTe: "",
+      replyHi: "",
+    };
+  }
+}
+
+export async function answerCopilotWithGemini(params: {
+  question: string;
+  shopName: string;
+  language: string;
+  contextSummary: string;
+}): Promise<{ ok: boolean; usedGemini: boolean; answer: string }> {
+  const { question, shopName, language, contextSummary } = params;
+  const geminiKey = Deno.env.get("GEMINI_API_KEY");
+  if (!geminiKey) {
+    return { ok: true, usedGemini: false, answer: "" };
+  }
+
+  try {
+    const prompt = `You are Mana-AI, the trusted Kirana Store Business Advisor for "${shopName}" inside IMPULX AI.
+Answer in ${language === "te" ? "Telugu" : language === "hi" ? "Hindi" : "English"}.
+Strictly use ONLY numbers and facts from the store context below. Be crisp, practical, and action-oriented.
+
+Store Context:
+${contextSummary}
+
+Shopkeeper question: "${question}"`;
+
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${geminiKey}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ role: "user", parts: [{ text: prompt }] }],
+          generationConfig: { temperature: 0.25 },
+        }),
+      }
+    );
+    if (!res.ok) throw new Error(`Gemini HTTP ${res.status}`);
+    const data = await res.json();
+    const answer = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || "";
+    return { ok: true, usedGemini: Boolean(answer), answer };
+  } catch (err) {
+    console.warn("answerCopilotWithGemini failed:", err);
+    return { ok: true, usedGemini: false, answer: "" };
+  }
+}

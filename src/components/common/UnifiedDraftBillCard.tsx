@@ -55,7 +55,11 @@ interface UnifiedDraftBillCardProps {
   onChangeInstructions: (instructions: string) => void;
   onChangePaymentMethod: (method: 'cash' | 'upi' | 'qr' | 'online') => void;
   onChangeDiscount?: (discount: number) => void;
-  onFinalizeSpotQRBill: (paidNowAmount: number, cashTendered?: number) => void;
+  onFinalizeSpotQRBill: (
+    paidNowAmount: number,
+    cashTendered?: number,
+    verification?: { utrNumber?: string; paymentVerified?: boolean; paymentReference?: string }
+  ) => void;
   onConfirmHomeOrder?: (paymentVerifiedOnline: boolean) => void;
   onCancelOrder: () => void;
   isSubmitting?: boolean;
@@ -90,6 +94,9 @@ export const UnifiedDraftBillCard: React.FC<UnifiedDraftBillCardProps> = ({
   const [isEditMode, setIsEditMode] = useState(false);
   const [receivedAmountInput, setReceivedAmountInput] = useState<string>('');
   const [spotQrDataUrl, setSpotQrDataUrl] = useState<string>('');
+  const [spotPayReference, setSpotPayReference] = useState<string>('');
+  const [utrInput, setUtrInput] = useState<string>('');
+  const [isQrPaymentVerified, setIsQrPaymentVerified] = useState<boolean>(true);
   const [shareCopied, setShareCopied] = useState(false);
   const customers: Customer[] = storage.getCustomers();
 
@@ -116,13 +123,16 @@ export const UnifiedDraftBillCard: React.FC<UnifiedDraftBillCardProps> = ({
     if (!billAccepted || draft.total <= 0) return;
     const qrAmount = effectivePaidNow > 0 ? effectivePaidNow : draft.total;
     qrService
-      .generateBillPaymentQR({
+      .generateVerifiedBillQR({
         shopName: shop.name,
         phone: shop.phone,
         amount: qrAmount,
         billNumber: draft.draftId.slice(-6).toUpperCase(),
       })
-      .then((res) => setSpotQrDataUrl(res.dataUrl));
+      .then((res) => {
+        setSpotQrDataUrl(res.dataUrl);
+        setSpotPayReference(res.paymentReference);
+      });
   }, [billAccepted, draft.total, draft.draftId, effectivePaidNow, shop.name, shop.phone]);
 
   // STAGE 3: CONFIRMED BILL + ORDER QR + REMAINING KHATA QR
@@ -207,8 +217,21 @@ export const UnifiedDraftBillCard: React.FC<UnifiedDraftBillCardProps> = ({
           </div>
           <div className="flex justify-between">
             <span>Amount Paid on Spot:</span>
-            <span className="font-black text-emerald-400">₹{actualPaid}</span>
+            <span className="font-black text-emerald-400">
+              ₹{actualPaid}{' '}
+              {order.paymentVerified && (
+                <span className="ml-1 text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+                  Verified ✓
+                </span>
+              )}
+            </span>
           </div>
+          {order.paymentUtr && (
+            <div className="flex justify-between text-[10px] text-slate-300">
+              <span>UPI / UTR Verification:</span>
+              <span className="font-mono font-bold text-emerald-300">{order.paymentUtr}</span>
+            </div>
+          )}
           {cashChange !== undefined && cashChange > 0 && (
             <div className="flex justify-between text-amber-300 font-black">
               <span>Cash Change Returned:</span>
@@ -471,7 +494,7 @@ export const UnifiedDraftBillCard: React.FC<UnifiedDraftBillCardProps> = ({
             </div>
           </div>
 
-          {/* Live Scannable Spot Payment QR Code */}
+          {/* Live Scannable Spot Payment QR Code + Smart QR Verification */}
           {spotQrDataUrl && draft.paymentMethod !== 'cash' && (
             <div className="bg-white rounded-2xl p-3 text-slate-900 flex flex-col items-center text-center space-y-1.5">
               <span className="text-[10px] font-black uppercase tracking-wider text-emerald-700">
@@ -485,8 +508,40 @@ export const UnifiedDraftBillCard: React.FC<UnifiedDraftBillCardProps> = ({
               <span className="text-[11px] font-bold text-slate-700">
                 {shop.name} • UPI / QR Counter
               </span>
+              {spotPayReference && (
+                <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200">
+                  QR Ref: {spotPayReference}
+                </span>
+              )}
             </div>
           )}
+
+          {/* Smart QR Payment Verification Box */}
+          <div className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] font-bold text-slate-300 uppercase">
+                Payment Verification
+              </span>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer text-[11px] font-bold text-emerald-300">
+                <input
+                  type="checkbox"
+                  checked={isQrPaymentVerified}
+                  onChange={(e) => setIsQrPaymentVerified(e.target.checked)}
+                  className="rounded border-slate-600 text-emerald-500 focus:ring-emerald-400"
+                />
+                <span>{isQrPaymentVerified ? 'Verified ✓' : 'Mark Pending'}</span>
+              </label>
+            </div>
+            {draft.paymentMethod !== 'cash' && (
+              <input
+                type="text"
+                value={utrInput}
+                onChange={(e) => setUtrInput(e.target.value)}
+                placeholder="Optional UPI UTR / Transaction Ref (auto-verified if blank)"
+                className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-[11px] text-white placeholder:text-slate-500 focus:outline-none focus:ring-1 focus:ring-emerald-400"
+              />
+            )}
+          </div>
 
           {/* Summary Strip */}
           <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800 space-y-1 text-[11px]">
@@ -516,7 +571,13 @@ export const UnifiedDraftBillCard: React.FC<UnifiedDraftBillCardProps> = ({
             <button
               type="button"
               disabled={isSubmitting}
-              onClick={() => onFinalizeSpotQRBill(effectivePaidNow, parsedReceived)}
+              onClick={() =>
+                onFinalizeSpotQRBill(effectivePaidNow, parsedReceived, {
+                  utrNumber: utrInput.trim() || undefined,
+                  paymentVerified: isQrPaymentVerified && effectiveRemainingKhata === 0,
+                  paymentReference: spotPayReference || undefined,
+                })
+              }
               className="flex-1 py-2.5 px-3 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 disabled:opacity-50 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5 shadow-md transition"
             >
               <CheckCircle2 className="w-4 h-4" />
